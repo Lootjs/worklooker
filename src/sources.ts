@@ -118,6 +118,9 @@ export const sources: Source[] = [
     // The SEO path pre-filters to remote Lead / Manager roles; the generic
     // first page is mostly unrelated specialities.
     url: "https://getmatch.ru/vacancies/remote/lead",
+    // Vacancy cards are rendered by script after page load; a fixed pause
+    // misses them when the browser is busy with other sources.
+    waitForSelector: 'a[href^="/vacancies/"][href*="s=offers"]',
     remoteByDefault: true,
     vacancyPathPatterns: [/^\/vacancies\/\d+-/],
   },
