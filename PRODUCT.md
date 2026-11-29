@@ -24,7 +24,7 @@ The product converts scattered job feeds into a durable personal decision system
 
 ## Operating Context
 
-The collector runs locally and is started manually or by a local scheduler. The user opens a browser at localhost to review cards, likes, and saved jobs. A Telegram client session, if configured, reads only the user's chat with `@wantapply_bot`.
+The collector runs locally in small batches from a local scheduler (or in full with `pnpm collect`), so sources are read continuously but never hit again soon after a previous attempt. The interface has no collect button; it shows when collection last ran and picks up new vacancies on its own. The user opens a browser at localhost to review cards, likes, and saved jobs. A Telegram client session, if configured, reads only the user's chat with `@wantapply_bot`.
 
 ## Capabilities and Constraints
 

@@ -37,9 +37,10 @@ export interface Source {
    * - `greenhouse`: `url` and `extraUrls` are Greenhouse Job Board API URLs (see `src/greenhouse.ts`).
    * - `ashby`: `url` is an Ashby job posting API URL (see `src/ashby.ts`).
    * - `himalayas`: `url` and `extraUrls` are Himalayas search API URLs (see `src/himalayas.ts`).
+   * - `hh`: `url` is an hh.ru or hh.kz search page, searched by the profile's roles (see `src/hh.ts`).
    * All of them ignore `card` and `detailDescription`.
    */
-  format?: "json-ld" | "rss" | "tribe" | "tilda-feed" | "peopleforce" | "greenhouse" | "ashby" | "himalayas";
+  format?: "json-ld" | "rss" | "tribe" | "tilda-feed" | "peopleforce" | "greenhouse" | "ashby" | "himalayas" | "hh";
   /** The supplied URLs already select remote vacancies where the source supports it. */
   remoteByDefault: boolean;
   /**

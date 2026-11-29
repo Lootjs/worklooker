@@ -1,8 +1,9 @@
 import express from "express";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { collectVacancies } from "./collect.js";
-import type { SourceSummary } from "./api.js";
+import { stat } from "node:fs/promises";
+import type { CollectionStatus, SourceSummary } from "./api.js";
+import { dataPath, isCollectionRunning } from "./data-files.js";
 import { readLocalConfig, readProfile, setSourceDisabled } from "./local-config.js";
 import { readSourceReports } from "./source-reports.js";
 import { activeSourceIds, allSources } from "./sources.js";
@@ -60,33 +61,22 @@ app.post("/api/sources/:id/enabled", async (request, response) => {
   return response.json({ id: request.params.id, enabled });
 });
 
-let collectionRunning = false;
+/** Changes whenever a collection, from any process, writes vacancies or reports. */
+async function dataVersion(): Promise<string> {
+  const mtime = (name: string) => stat(dataPath(name)).then((info) => info.mtimeMs, () => 0);
+  return (await Promise.all([mtime("vacancies.json"), mtime("sources.json")])).join("-");
+}
 
 /**
- * Streams collection progress as NDJSON: one CollectionEvent per line. A POST
- * with a streamed body (not EventSource) so a dropped connection never
- * silently restarts a collection.
+ * Collections run outside the server (the scheduler in batches, or
+ * `pnpm collect` by hand), so the interface asks here whether one is running
+ * and whether the data changed since it last looked.
  */
-app.post("/api/collect", async (_request, response) => {
-  if (collectionRunning) return response.status(409).json({ error: "Сбор уже идёт" });
-  collectionRunning = true;
-  response.writeHead(200, {
-    "Content-Type": "application/x-ndjson; charset=utf-8",
-    "Cache-Control": "no-cache, no-transform",
-    "X-Accel-Buffering": "no",
-  });
-  // If the tab is closed the collection still finishes: results are saved anyway.
-  const send = (event: object): void => {
-    if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`);
-  };
-  try {
-    await collectVacancies(send);
-  } catch (error: unknown) {
-    send({ type: "error", message: error instanceof Error ? error.message : String(error) });
-  } finally {
-    collectionRunning = false;
-    if (!response.writableEnded) response.end();
-  }
+app.get("/api/status", async (_request, response) => {
+  const [collecting, version, reports] = await Promise.all([isCollectionRunning(), dataVersion(), readSourceReports()]);
+  const times = Object.values(reports).map((report) => report.collectedAt).sort();
+  const status: CollectionStatus = { collecting, version, lastCollectedAt: times.at(-1) };
+  response.json(status);
 });
 
 const webRoot = resolve("dist/web");

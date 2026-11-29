@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
@@ -9,7 +9,7 @@ import type { RatedVacancy } from "./types.js";
 const directory = await mkdtemp(join(tmpdir(), "worklooker-store-"));
 process.env.WORKLOOKER_DATA_DIR = directory;
 const { mergeSourceVacancies, pruneInactiveSources, readVacancies, setVacancyStatus, vacancyId } = await import("./store.js");
-const { serializedWith } = await import("./data-files.js");
+const { CollectionBusyError, isCollectionRunning, serializedWith, withCollectionLock } = await import("./data-files.js");
 type Saved = Awaited<ReturnType<typeof readVacancies>>[number];
 
 after(() => rm(directory, { recursive: true, force: true }));
@@ -113,4 +113,23 @@ it("file lock keeps two writers from losing each other's changes", async () => {
   const second = serializedWith("counter");
   await Promise.all(Array.from({ length: 10 }, (_, index) => (index % 2 ? first : second)(increment)));
   assert.equal(await readFile(counter, "utf8"), "10");
+});
+
+it("collection lock turns a second collection away instead of queueing it", async () => {
+  let second: unknown;
+  await withCollectionLock(async () => {
+    assert.equal(await isCollectionRunning(), true);
+    second = await withCollectionLock(async () => "ran").catch((error: unknown) => error);
+  });
+  assert.ok(second instanceof CollectionBusyError);
+  assert.equal(await isCollectionRunning(), false);
+});
+
+it("collection lock of a dead process expires", async () => {
+  const lock = join(directory, "collect.lock");
+  await writeFile(lock, "12345");
+  const longAgo = new Date(Date.now() - 10 * 60_000);
+  await utimes(lock, longAgo, longAgo);
+  assert.equal(await isCollectionRunning(), false);
+  assert.equal(await withCollectionLock(async () => "ran"), "ran");
 });

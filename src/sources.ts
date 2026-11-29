@@ -232,6 +232,8 @@ export const sources: Source[] = [
     ["usa", "uk", "armenia", "cyprus", "georgia", "poland", "portugal", "serbia", "spain", "turkey"].map((country) => `fundraiseup-${country}`),
     /^\/careers\/\d+\/?$/,
   ),
+  // wargaming.com/careers lists the openings of this board, one copy per office.
+  greenhouseSource("wargaming", "Wargaming", ["wargamingen"], /^\/wargamingen\/jobs\/\d+$/),
   ashbySource("clickhouse", "ClickHouse", "clickhouse"),
   // Ashby boards picked for remote engineering roles open to Europe or worldwide.
   ashbySource("n8n", "n8n", "n8n"),
@@ -278,6 +280,15 @@ export const sources: Source[] = [
     format: "json-ld",
     remoteByDefault: false,
     vacancyPathPatterns: [/^\/[a-z-]+\/[\w-]+-\d+$/],
+  },
+  {
+    // Searched by the profile's roles in the title, remote only; cards carry short snippets, not full text.
+    id: "hh",
+    name: "hh.kz",
+    url: "https://hh.kz/search/vacancy",
+    format: "hh",
+    remoteByDefault: true,
+    vacancyPathPatterns: [/^\/vacancy\/\d+$/],
   },
 ];
 

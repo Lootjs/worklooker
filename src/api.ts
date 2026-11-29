@@ -4,7 +4,6 @@
  */
 import type { SourceReport } from "./source-reports.js";
 
-export type { CollectionError, CollectionEvent } from "./collect.js";
 export type { SourceDropReason, SourceReport } from "./source-reports.js";
 export type { SavedVacancy, VacancyStatus } from "./store.js";
 
@@ -18,4 +17,13 @@ export interface SourceSummary {
   queued: number;
   liked: number;
   rejected: number;
+}
+
+/** Whether a collection is running in any process, and a token that changes with the data. */
+export interface CollectionStatus {
+  collecting: boolean;
+  /** Compare with the previous value: a change means new vacancies or reports. */
+  version: string;
+  /** The latest attempt at any source. */
+  lastCollectedAt?: string;
 }

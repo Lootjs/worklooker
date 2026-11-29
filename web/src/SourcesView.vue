@@ -1,19 +1,20 @@
 <script setup lang="ts">
 /*
- * Sources view: what each source's last collection yielded, why the rest was
- * dropped, and how the user's decisions on it went. Sources that need
+ * Sources view: a grid of cards, one per source, showing what its last
+ * collection yielded and why the rest was dropped. Sources that need
  * attention come first; switched-off ones sit at the end. A source can be
  * switched off here.
  */
 import { computed, onMounted, ref, watch } from "vue";
 import type { SourceDropReason, SourceReport, SourceSummary } from "../../src/api";
-import { formatWhen, percent, plural } from "./format";
+import { formatAgo, formatDateTime, percent, plural } from "./format";
+import RadarIcon from "./RadarIcon.vue";
 
 type DropGroup = NonNullable<SourceReport["dropped"][SourceDropReason]>;
 type Notice = { text: string; tone?: "info" | "error"; retry?: () => void };
 
-/** Changes when a collection finishes, so the view reloads its reports. */
-const props = defineProps<{ collectedVersion: number }>();
+/** `collectedVersion` changes when a collection writes, so the view reloads its reports; `now` keeps "12 мин назад" current. */
+const props = defineProps<{ collectedVersion: number; now: number }>();
 const emit = defineEmits<{ notice: [notice: Notice] }>();
 
 const rows = ref<SourceSummary[]>([]);
@@ -54,23 +55,13 @@ const groups = computed(() => [
 ].filter((group) => group.rows.length));
 const enabledCount = computed(() => rows.value.filter((row) => row.enabled).length);
 
+/** What follows the scan time: the error, a low pass rate, or nothing. */
 function status(row: SourceSummary): string {
   if (!row.enabled) return "Выключен";
   if (!row.report) return "Ещё не собирался";
-  const when = formatWhen(row.report.collectedAt);
-  if (row.report.error) return `Ошибка ${when}: ${row.report.error}`;
-  if (isLowRate(row)) return `Собран ${when} · почти всё отсеивается`;
-  return `Собран ${when}`;
-}
-function decided(row: SourceSummary): number {
-  return row.liked + row.rejected;
-}
-function added(row: SourceSummary): number {
-  return row.report && !row.report.error ? row.report.added : 0;
-}
-/** Spoken form of the heart figure, for screen readers. */
-function likesLabel(row: SourceSummary): string {
-  return `${row.liked} ${plural(row.liked, "лайк", "лайка", "лайков")} из ${decided(row)} ${plural(decided(row), "решения", "решений", "решений")}`;
+  if (row.report.error) return `Ошибка: ${row.report.error}`;
+  if (isLowRate(row)) return "почти всё отсеивается";
+  return "";
 }
 function droppedGroups(report: SourceReport): Array<{ reason: SourceDropReason; group: DropGroup }> {
   return Object.entries(report.dropped)
@@ -144,18 +135,28 @@ watch(() => props.collectedVersion, () => void load());
 
       <section v-for="group in groups" :key="group.id" class="source-group" :data-group="group.id" :aria-labelledby="`source-group-${group.id}`">
         <h2 :id="`source-group-${group.id}`">{{ group.title }} <span>{{ group.rows.length }}</span></h2>
-        <ol class="source-list">
-          <li v-for="row in group.rows" :key="row.id" class="source-row">
-            <div class="source-main">
-              <h3><a :href="row.url" target="_blank" rel="noreferrer">{{ row.name }}</a></h3>
-              <p class="source-status" :data-tone="row.report?.error && row.enabled ? 'error' : undefined">{{ status(row) }}</p>
-              <p v-if="row.enabled && row.report" class="source-facts">
-                <span>в очереди {{ row.queued }}</span>
-                <span v-if="decided(row)" class="fact-likes" :aria-label="likesLabel(row)" :title="likesLabel(row)">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.9-8.6a5.5 5.5 0 0 0-.1-7.8Z" /></svg>{{ row.liked }} из {{ decided(row) }}
-                </span>
-                <span v-if="added(row)">+{{ added(row) }} {{ plural(added(row), "новая", "новые", "новых") }}</span>
-              </p>
+        <ol class="source-grid">
+          <li v-for="row in group.rows" :key="row.id" class="source-card">
+            <div class="source-head">
+              <div class="source-main">
+                <h3><a :href="row.url" target="_blank" rel="noreferrer">{{ row.name }}</a></h3>
+                <p class="source-status" :data-tone="row.report?.error && row.enabled ? 'error' : undefined">
+                  <span v-if="row.enabled && row.report" class="source-scanned" :title="`Последний сбор: ${formatDateTime(row.report.collectedAt)}`"><RadarIcon /><span class="visually-hidden">Последний сбор: </span>{{ formatAgo(row.report.collectedAt, now) }}</span>
+                  <template v-if="status(row)"><span v-if="row.enabled && row.report" aria-hidden="true"> · </span>{{ status(row) }}</template>
+                </p>
+              </div>
+              <!-- A power switch: filled while the source is collected, pale when it is off. -->
+              <button
+                type="button"
+                role="switch"
+                class="source-switch"
+                :aria-checked="row.enabled"
+                :aria-label="`${row.name}: ${row.enabled ? 'собирается' : 'выключен'}`"
+                :title="row.enabled ? 'Выключить источник' : 'Включить источник'"
+                @click="requestToggle(row)"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" /></svg>
+              </button>
             </div>
 
             <div v-if="row.enabled && row.report && !row.report.error && row.report.found" class="source-yield">
@@ -173,22 +174,6 @@ watch(() => props.collectedVersion, () => void load());
               </ul>
             </div>
 
-            <div class="source-action">
-              <!-- A power switch: filled while the source is collected, pale when it is off. -->
-              <button
-                type="button"
-                role="switch"
-                class="source-switch"
-                :aria-checked="row.enabled"
-                :aria-label="`${row.name}: ${row.enabled ? 'собирается' : 'выключен'}`"
-                :title="row.enabled ? 'Выключить источник' : 'Включить источник'"
-                @click="requestToggle(row)"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" /></svg>
-              </button>
-            </div>
-
-            <!-- Its own line under the row, so the columns above do not move. -->
             <div v-if="pendingDisable === row.id" class="source-confirm" role="group" :aria-label="`Подтверждение выключения ${row.name}`">
               <span>Выключить {{ row.name }} и убрать его карточки из очереди?</span>
               <button type="button" class="secondary" @click="confirmDisable(row)">Выключить</button>

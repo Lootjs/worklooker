@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { CollectionError, CollectionEvent, SavedVacancy as Vacancy, VacancyStatus as Status } from "../../src/api";
-import { ageLabel, formatDateTime, likedLabel } from "./format";
+import type { CollectionStatus, SavedVacancy as Vacancy, VacancyStatus as Status } from "../../src/api";
+import { ageLabel, formatAgo, formatDateTime, likedLabel } from "./format";
+import RadarIcon from "./RadarIcon.vue";
 import SourcesView from "./SourcesView.vue";
 
 type View = "new" | "liked" | "sources";
@@ -37,9 +38,11 @@ const vClipped = {
 const view = ref<View>("new");
 const vacancies = ref<Vacancy[]>([]);
 const loading = ref(true);
-const collecting = ref(false);
-type Progress = { done: number; total: number; added: number };
-const progress = ref<Progress>();
+/** Collections run outside the page; this is what the API last said about them. */
+const collection = ref<CollectionStatus>();
+const collecting = computed(() => collection.value?.collecting ?? false);
+/** Ticks with each status check, so "12 мин назад" stays current. */
+const now = ref(Date.now());
 /**
  * One status message at a time, shown in-flow under the top bar, always with a
  * close button. Information fades quickly, warnings a little later; errors stay
@@ -207,6 +210,9 @@ function onLikedCardClick(event: MouseEvent, index: number): void {
   focusLiked(index);
 }
 
+const viewTitles: Record<View, string> = { new: "Очередь", liked: "Лайкнутые", sources: "Источники" };
+watch(view, (next) => { document.title = `${viewTitles[next]} | WorkLooker`; }, { immediate: true });
+
 watch(view, async (next) => {
   expanded.value = false;
   if (next === "sources") return;
@@ -271,21 +277,6 @@ function flushPendingReject(keepalive = false): void {
   void setStatus("rejected", false, pending.vacancy, keepalive);
 }
 
-function describeFailures(errors: CollectionError[]): string {
-  const blocked: string[] = [];
-  const silent: string[] = [];
-  for (const { sourceName, message } of errors) {
-    // 4xx (except rate limits), closed previews, login walls and empty pages
-    // will not fix themselves on retry.
-    const isBlocked = /HTTP 4(?!29)\d\d|закрыл|captcha|капч|авториз|вход/i.test(message);
-    (isBlocked ? blocked : silent).push(sourceName);
-  }
-  return [
-    blocked.length ? `Закрыты для сбора: ${blocked.join(", ")}.` : "",
-    silent.length ? `Не ответили: ${silent.join(", ")}.` : "",
-  ].filter(Boolean).join(" ");
-}
-
 // Sources finish close together; coalesce their refreshes into one at a time.
 let refreshing: Promise<void> | undefined;
 let refreshAgain = false;
@@ -343,49 +334,43 @@ function onSourcesNotice({ text, tone = "info", retry }: { text: string; tone?: 
   say(text, tone, retry ? { label: "Повторить", run: retry } : undefined);
 }
 
-function onCollectionEvent(event: CollectionEvent): void {
-  if (event.type === "start") progress.value = { done: 0, total: event.total, added: 0 };
-  if (event.type === "source") {
-    progress.value = { done: event.done, total: event.total, added: (progress.value?.added ?? 0) + event.added };
-    if (event.added) scheduleRefresh();
-  }
-  if (event.type === "done") {
-    scheduleRefresh();
-    collectedVersion.value += 1;
-    const summary = event.added ? `Добавлено новых вакансий: ${event.added}.` : "Новых вакансий нет.";
-    const failures = describeFailures(event.errors);
-    if (failures) say(`${summary} ${failures}`, "warning");
-    else say(summary);
-  }
-  if (event.type === "error") say(`Сбор прервался: ${event.message}. Найденные до этого вакансии сохранены.`, "error", { label: "Собрать заново", run: () => void collect() });
-}
-
-/** Reads the NDJSON progress stream: one JSON event per line. */
-async function collect(): Promise<void> {
-  if (collecting.value) return;
-  collecting.value = true;
-  dismissNotice();
+/**
+ * A collection from `pnpm dev` or the scheduler changes the data behind the
+ * page's back. The status is checked on return to the tab and every half
+ * minute while it is visible; a new version brings new cards in at the end of
+ * the queue (the store appends them), so the open card stays where it is.
+ */
+const statusPollMs = 30_000;
+let seenVersion: string | undefined;
+let statusTimer = 0;
+async function checkCollection(): Promise<void> {
   try {
-    const response = await fetch("/api/collect", { method: "POST" });
-    if (response.status === 409) return void say("Сбор уже идёт в другой вкладке. Новые вакансии появятся здесь после обновления страницы.");
-    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += value;
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) if (line.trim()) onCollectionEvent(JSON.parse(line) as CollectionEvent);
+    const response = await fetch("/api/status");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const status = await response.json() as CollectionStatus;
+    now.value = Date.now();
+    if (seenVersion !== undefined && status.version !== seenVersion) {
+      scheduleRefresh();
+      collectedVersion.value += 1;
     }
+    seenVersion = status.version;
+    collection.value = status;
   } catch {
-    say("Связь со сбором прервалась. Сервер продолжает сбор и сохраняет вакансии, они появятся после обновления.", "error", { label: "Обновить очередь", run: () => void refresh() });
-  } finally {
-    collecting.value = false;
-    progress.value = undefined;
+    // A silent API already shows up as a failed load or decision.
   }
 }
+function onVisibility(): void {
+  if (document.visibilityState === "visible") void checkCollection();
+}
+const collectLabel = computed(() => {
+  if (collecting.value) return "Идёт сбор…";
+  const last = collection.value?.lastCollectedAt;
+  return last ? formatAgo(last, now.value) : "сбора не было";
+});
+const collectTitle = computed(() => {
+  const last = collection.value?.lastCollectedAt;
+  return last ? `Последний сбор: ${formatDateTime(last)}` : "Вакансии ещё не собирались";
+});
 
 function onKey(event: KeyboardEvent): void {
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
@@ -423,11 +408,16 @@ function onTouchEnd(event: TouchEvent): void {
 function onPageHide(): void { flushPendingReject(true); }
 onMounted(() => {
   void load();
+  void checkCollection();
+  statusTimer = window.setInterval(() => { if (document.visibilityState === "visible") void checkCollection(); }, statusPollMs);
+  document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("keydown", onKey);
   window.addEventListener("pagehide", onPageHide);
   document.addEventListener("click", closeRemoveMenu);
 });
 onUnmounted(() => {
+  window.clearInterval(statusTimer);
+  document.removeEventListener("visibilitychange", onVisibility);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("pagehide", onPageHide);
   document.removeEventListener("click", closeRemoveMenu);
@@ -443,11 +433,9 @@ onUnmounted(() => {
         <button :class="{ active: view === 'liked' }" :aria-pressed="view === 'liked'" @click="view = 'liked'">Лайкнутые <span>{{ likedCount }}</span></button>
         <button :class="{ active: view === 'sources' }" :aria-pressed="view === 'sources'" @click="view = 'sources'">Источники</button>
       </nav>
-      <button class="collect" :disabled="collecting" @click="collect">{{ !collecting ? 'Обновить' : progress?.total ? `Сбор ${progress.done}/${progress.total}` : 'Сбор…' }}</button>
+      <!-- Collection is automatic: the bar only says when it last ran, or that it is running. -->
+      <p class="collect-status" :title="collectTitle"><RadarIcon :sweeping="collecting" /><span v-if="!collecting" class="visually-hidden">Последний сбор: </span><span>{{ collectLabel }}</span></p>
     </header>
-    <div v-if="collecting" class="collect-progress" role="progressbar" aria-label="Сбор вакансий" :aria-valuenow="progress?.done ?? 0" :aria-valuemax="progress?.total || undefined">
-      <span :style="{ width: progress?.total ? `${(progress.done / progress.total) * 100}%` : '0%' }"></span>
-    </div>
 
     <!-- Always mounted, so screen readers announce messages inserted into it. -->
     <div class="status-strip" role="status" aria-live="polite">
@@ -510,7 +498,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <SourcesView v-else-if="view === 'sources'" :collected-version="collectedVersion" @notice="onSourcesNotice" />
+    <SourcesView v-else-if="view === 'sources'" :collected-version="collectedVersion" :now="now" @notice="onSourcesNotice" />
 
     <section v-else class="feed" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
       <div v-if="loading" class="state">Загружаем вашу очередь…</div>
@@ -522,8 +510,7 @@ onUnmounted(() => {
         </template>
         <template v-else>
           <h1>{{ view === 'liked' ? 'Лайкнутых пока нет' : 'Очередь чиста' }}</h1>
-          <p>{{ view === 'liked' ? 'Сохранённые вакансии появятся здесь.' : 'Запустите сбор, чтобы увидеть подходящие вакансии.' }}</p>
-          <button v-if="view === 'new'" class="primary" @click="collect">Собрать вакансии</button>
+          <p>{{ view === 'liked' ? 'Сохранённые вакансии появятся здесь.' : 'Новые вакансии появятся здесь после следующего сбора.' }}</p>
         </template>
       </div>
       <div v-else class="card-stack" :key="current.id">

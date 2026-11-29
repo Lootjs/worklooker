@@ -4,11 +4,13 @@ import { isStale } from "./dates.js";
 import { scrapeGreenhouse } from "./greenhouse.js";
 import { readProfile } from "./local-config.js";
 import { createRater, createTitleCheck } from "./match.js";
+import { scrapeHh } from "./hh.js";
 import { scrapeHimalayas } from "./himalayas.js";
 import { scrapePeopleForce } from "./peopleforce.js";
 import { scrapeRss } from "./rss.js";
 import { scrapeSource, withDetailDescriptions } from "./scrape.js";
-import { SourceTally, saveSourceReport } from "./source-reports.js";
+import { planCollection } from "./collection-plan.js";
+import { SourceTally, readSourceReports, saveSourceReport } from "./source-reports.js";
 import { activeSourceIds, enabledSources, isSourceEnabled, wantApplyBotSource } from "./sources.js";
 import { mergeSourceVacancies, pruneInactiveSources } from "./store.js";
 import { collectJsonLd } from "./structured-data.js";
@@ -31,18 +33,19 @@ export interface CollectionResult {
 
 /** Progress events; the API streams them to the browser as NDJSON lines. */
 export type CollectionEvent =
-  | { type: "start"; total: number }
+  /** `fresh` sources were skipped; `waiting` ones are left for the next batch. */
+  | { type: "start"; total: number; fresh: number; waiting: number }
   | { type: "source"; sourceId: string; sourceName: string; done: number; total: number; matched: number; added: number; error?: string }
-  | { type: "done"; matched: number; added: number; errors: CollectionError[] }
-  /** The collection as a whole failed; sent by the API, not by `collectVacancies`. */
-  | { type: "error"; message: string };
+  | { type: "done"; matched: number; added: number; errors: CollectionError[] };
 
 type Rate = (vacancies: Vacancy[]) => RatedVacancy[];
-/** What a collector may use: the shared browser, and the profile's title check and roles. */
+/** What a collector may use: the shared browser, and the profile's title check, roles and field. */
 interface CollectorTools {
-  browser: Browser;
+  /** Launched on first use: a batch of HTTP-only sources never starts it. */
+  browser: () => Promise<Browser>;
   titleCheck: (title: string) => boolean;
   roles: string[];
+  field: string[];
 }
 /** Reads one source and rates what it finds; returns the vacancies that passed. */
 type Collector = (source: Source, rate: Rate, tools: CollectorTools) => Promise<RatedVacancy[]>;
@@ -58,9 +61,11 @@ const collectors: Record<NonNullable<Source["format"]> | "browser", Collector> =
   greenhouse: readThenRate(scrapeGreenhouse),
   ashby: readThenRate(scrapeAshby),
   himalayas: async (source, rate, { roles }) => rate(await scrapeHimalayas(source, roles)),
+  hh: async (source, rate, { roles, field }) => rate(await scrapeHh(source, roles, field)),
   // Decides itself which vacancy pages to read before rating.
   "json-ld": (source, rate, { titleCheck }) => collectJsonLd(source, rate, titleCheck),
-  browser: async (source, rate, { browser }) => {
+  browser: async (source, rate, tools) => {
+    const browser = await tools.browser();
     const matched = rate(await scrapeSource(source, browser));
     // Listing cards may hold only metadata: fetch the full description for
     // the vacancies that passed, and rate them again on the complete text.
@@ -73,7 +78,7 @@ const collectors: Record<NonNullable<Source["format"]> | "browser", Collector> =
  * means no openings. A page or channel that shows nothing is more likely a
  * captcha, a login wall or a changed layout.
  */
-const trustedEmptyFormats = new Set<Source["format"]>(["rss", "tribe", "tilda-feed", "peopleforce", "greenhouse", "ashby", "himalayas"]);
+const trustedEmptyFormats = new Set<Source["format"]>(["rss", "tribe", "tilda-feed", "peopleforce", "greenhouse", "ashby", "himalayas", "hh"]);
 
 /** Sources read several pages each, so cap how many run at once. */
 const concurrency = 6;
@@ -90,24 +95,33 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export interface CollectionOptions {
+  /** Read at most this many sources, the longest-unread first. */
+  batch?: number;
+}
+
 /**
  * Collects public sources, and the private bot only after local Telegram
- * setup. Each source is saved as soon as it finishes, so its vacancies can be
- * reviewed while slower sources are still running.
+ * setup. Fresh sources are skipped (see `planCollection`). Each source is
+ * saved as soon as it finishes, so its vacancies can be reviewed while slower
+ * sources are still running. Callers hold the collection lock.
  */
-export async function collectVacancies(onEvent: (event: CollectionEvent) => void = () => {}): Promise<CollectionResult> {
+export async function collectVacancies(onEvent: (event: CollectionEvent) => void = () => {}, { batch }: CollectionOptions = {}): Promise<CollectionResult> {
   // Read per run, so profile edits apply without restarting the server.
   const { profile, isExample } = readProfile();
   if (isExample) console.warn("Профиль не настроен: используется worklooker.example.json. Создайте worklooker.local.json (см. README).");
   const rateVacancy = createRater(profile);
   const titleCheck = createTitleCheck(profile);
-  const browser = await chromium.launch({ headless: true });
+  let launched: Promise<Browser> | undefined;
+  const browser = () => launched ??= chromium.launch({ headless: true });
   try {
-    const tasks: Array<{ source: Source; collect: Collector }> = enabledSources().map((source) => ({ source, collect: collectors[source.format ?? "browser"] }));
+    const candidates: Array<{ id: string; source: Source; collect: Collector }> = enabledSources().map((source) => ({ id: source.id, source, collect: collectors[source.format ?? "browser"] }));
     const botEnabled = isSourceEnabled(wantApplyBotSource.id);
     // The bot chat is the user's own account: an empty chat is genuinely empty.
-    if (botEnabled && await wantApplyBotIsReady()) tasks.push({ source: wantApplyBotSource, collect: readThenRate(scrapeWantApplyBot) });
-    onEvent({ type: "start", total: tasks.length });
+    if (botEnabled && await wantApplyBotIsReady()) candidates.push({ id: wantApplyBotSource.id, source: wantApplyBotSource, collect: readThenRate(scrapeWantApplyBot) });
+    const reports = await readSourceReports();
+    const { due: tasks, fresh, waiting } = planCollection(candidates, (id) => reports[id]?.collectedAt, { batch });
+    onEvent({ type: "start", total: tasks.length, fresh, waiting });
 
     const errors: CollectionError[] = [];
     const vacancies: RatedVacancy[] = [];
@@ -129,7 +143,7 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
         return "vacancy" in verdict ? [verdict.vacancy] : [];
       });
       try {
-        matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles });
+        matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles, field: profile.field });
         // Merging an empty list would clear the source's queue; keep it and say why instead.
         if (!tally.found && source !== wantApplyBotSource && !trustedEmptyFormats.has(source.format)) {
           throw new Error("источник не отдал ни одной вакансии: возможно, капча, вход или изменилась вёрстка");
@@ -154,6 +168,6 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
     onEvent({ type: "done", matched: vacancies.length, added, errors });
     return { vacancies, errors };
   } finally {
-    await browser.close();
+    if (launched) await launched.then((started) => started.close(), () => undefined);
   }
 }

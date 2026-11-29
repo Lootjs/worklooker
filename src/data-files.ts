@@ -1,4 +1,5 @@
-import { mkdir, open, rm, stat } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, open, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Where decisions and reports live; tests point it at a temporary folder. */
@@ -53,4 +54,70 @@ export function serializedWith(name: string): <T>(task: () => Promise<T>) => Pro
     queue = run.catch(() => undefined);
     return run;
   };
+}
+
+/** The collection lock is touched this often while a collection runs. */
+const collectionHeartbeatMs = 30_000;
+/** A collection lock untouched for this long belongs to a process that died. */
+const collectionStaleMs = 2 * 60_000;
+const collectionLockName = "collect.lock";
+
+/** Another process is collecting right now. */
+export class CollectionBusyError extends Error {
+  constructor() {
+    super("Сбор уже идёт в другом процессе");
+  }
+}
+
+async function liveCollectionLock(): Promise<boolean> {
+  return stat(dataPath(collectionLockName)).then((info) => Date.now() - info.mtimeMs < collectionStaleMs, () => false);
+}
+
+/** Whether any process is collecting: the scheduler or a manual `pnpm collect`. */
+export function isCollectionRunning(): Promise<boolean> {
+  return liveCollectionLock();
+}
+
+/**
+ * Runs a whole collection while holding `collect.lock`, shared by every
+ * process. A second collection does not wait: it throws CollectionBusyError.
+ * The lock is touched while the collection runs, so a long one is not taken
+ * for a dead one; the lock of a killed process expires after two minutes.
+ */
+export async function withCollectionLock<T>(task: () => Promise<T>): Promise<T> {
+  await mkdir(dataDirectory, { recursive: true });
+  const lockPath = dataPath(collectionLockName);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const handle = await open(lockPath, "wx");
+      await handle.writeFile(`${process.pid}\n`);
+      await handle.close();
+      break;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (attempt > 0 || await liveCollectionLock()) throw new CollectionBusyError();
+      await rm(lockPath, { force: true });
+    }
+  }
+  const heartbeat = setInterval(() => {
+    const now = new Date();
+    void utimes(lockPath, now, now).catch(() => undefined);
+  }, collectionHeartbeatMs);
+  heartbeat.unref();
+  // Ctrl+C ends the process without running `finally`.
+  const release = () => rmSync(lockPath, { force: true });
+  const onSignal = () => {
+    release();
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    return await task();
+  } finally {
+    clearInterval(heartbeat);
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    release();
+  }
 }

@@ -33,6 +33,7 @@
   --ink-accent: #0f5667;
   --ink-company: #34515b;
   --paper: #f7f4ee;
+  --paper-raised: #fff;
   --night: #12151b;
   --night-raised: #1b2027;
   --night-line: #2c323a;
@@ -68,6 +69,7 @@
   --radius-message: 10px;
   --radius-button: 13px;
   --radius-card: 16px;
+  --radius-source-card: 12px;
   --radius-card-compact: 14px;
   --text-title-compact: 1.875rem;
   --text-card-title-compact: 1.5rem;
@@ -96,10 +98,14 @@ nav { display: flex; gap: 6px; background: var(--night-raised); border-radius: v
 nav button { border: 0; color: var(--night-text-muted); background: transparent; padding: var(--space-2) var(--space-3); border-radius: var(--radius-nav); font-size: var(--text-control); font-weight: 700; }
 nav button.active { color: var(--night); background: var(--paper); }
 nav span { font-size: var(--text-micro); margin-left: var(--space-1); font-variant-numeric: tabular-nums; }
-/* 1px border at 3.9:1 on the night ground; fixed width so the progress label does not jump. */
-.collect { justify-self: end; min-width: 8.5rem; color: var(--paper); background: transparent; border: 1px solid var(--night-control-line); border-radius: var(--radius-control); padding: 9px 13px; font-size: var(--text-control); font-weight: 700; font-variant-numeric: tabular-nums; }
-.collect:hover:not(:disabled) { border-color: var(--paper); }
-.collect:disabled { cursor: progress; }
+/* Collection runs by itself: the bar only tells when it last ran. Fixed width, so the label does not shift the tabs. */
+.collect-status { justify-self: end; min-width: 8.5rem; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin: 0; color: var(--night-text-muted); font-size: var(--text-control); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.collect-status .radar { width: 18px; height: 18px; }
+.radar { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.radar-sweep { transform-origin: 12px 12px; }
+.radar.sweeping { color: var(--amber); }
+.radar.sweeping .radar-sweep { animation: spin 1.6s linear infinite; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* The bottom padding leaves room for the undo toast under the card. */
 .feed { flex: 1; display: grid; place-items: center; padding: clamp(22px, 5vw, 68px); padding-bottom: 96px; position: relative; }
@@ -114,9 +120,6 @@ nav span { font-size: var(--text-micro); margin-left: var(--space-1); font-varia
 .status-close { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: var(--radius-control); color: inherit; background: transparent; }
 .status-close:hover { background: var(--night-hover); }
 .status-close svg, .undo-toast svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-/* Collection runs in the background: a thin bar, so cards stay reviewable. */
-.collect-progress { flex: none; height: 3px; margin-top: -3px; background: var(--night-line); overflow: hidden; }
-.collect-progress > span { display: block; height: 100%; background: var(--amber); transition: width .3s ease; }
 .loader-ring { display: inline-block; width: 42px; height: 42px; border: 3px solid var(--night-loader); border-top-color: var(--amber); border-radius: 50%; animation: spin .85s linear infinite; }
 
 /* Queue card: meta, then title → company → why it matched → description. */
@@ -240,11 +243,11 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
 
 /*
  * Sources: one paper sheet. Groups (needs a look / working / off) under quiet
- * headings; each source is a row of three columns: who and how it went, what
- * it yielded, and the action. Hairlines separate rows; nothing inside is boxed.
+ * headings; each group is a grid of cards: name, status and switch on top,
+ * then what the source yielded. A card grows to show examples of a drop reason.
  */
 .sources { flex: 1; display: grid; justify-items: center; align-content: start; padding: var(--space-8) clamp(16px, 5vw, 68px) var(--space-12); }
-.source-sheet { width: min(960px, 100%); margin: 0; padding: var(--space-2) var(--space-8) var(--space-6); background: var(--paper); color: var(--ink); border-radius: var(--radius-card); box-shadow: 0 24px 60px rgba(0,0,0,.28); }
+.source-sheet { width: min(940px, 100%); margin: 0; padding: var(--space-2) var(--space-8) var(--space-6); background: var(--paper); color: var(--ink); border-radius: var(--radius-card); box-shadow: 0 24px 60px rgba(0,0,0,.28); }
 .source-sheet :focus-visible { outline-color: var(--ink-accent); }
 .source-summary { padding: var(--space-6) 0 var(--space-2); }
 .source-summary h1 { font-size: var(--text-card-title); line-height: 1.1; letter-spacing: -.02em; }
@@ -252,31 +255,28 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
 .source-group { margin-top: var(--space-8); }
 .source-group h2 { padding-bottom: var(--space-3); border-bottom: 1px solid var(--ink); font-size: var(--text-control); font-weight: 800; }
 .source-group h2 span { margin-left: var(--space-1); color: var(--ink-meta); font-weight: 700; font-variant-numeric: tabular-nums; }
-.source-list { margin: 0; padding: 0; list-style: none; }
-.source-row { display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(0, 1.35fr) auto; column-gap: var(--space-8); row-gap: var(--space-4); align-items: start; padding: var(--space-6) 0; }
-.source-row + .source-row { border-top: 1px solid var(--paper-line); }
+.source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: var(--space-4); align-items: start; margin: var(--space-4) 0 0; padding: 0; list-style: none; }
+/* No shadow, so the hairline is the card's only edge (DESIGN.md: never both). */
+.source-card { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; padding: var(--space-4); border: 1px solid var(--paper-line); border-radius: var(--radius-source-card); background: var(--paper-raised); }
+.source-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .source-main { min-width: 0; }
-.source-main h3 { margin: 0; font-size: var(--text-lead); font-weight: 800; line-height: 1.3; }
+.source-main h3 { margin: 0; font-size: var(--text-lead); font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; }
 .source-main a { color: var(--ink); text-decoration: none; }
 .source-main a:hover { color: var(--ink-accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .source-status { margin: var(--space-1) 0 0; color: var(--ink-meta); font-size: var(--text-meta); line-height: 1.45; overflow-wrap: anywhere; }
 /* Red means "reject" only (DESIGN.md): an error reads as ink, in bold. */
 .source-status[data-tone="error"] { color: var(--ink-body); font-weight: 700; }
-.source-facts { display: flex; flex-wrap: wrap; align-items: center; margin: var(--space-2) 0 0; color: var(--ink-body); font-size: var(--text-meta); line-height: 1.45; font-variant-numeric: tabular-nums; }
-.source-facts > span + span::before { content: "·"; margin: 0 var(--space-2); color: var(--ink-meta); }
-/* The same heart as the save button: likes, at a glance. */
-.fact-likes svg { width: 13px; height: 13px; margin-right: var(--space-1); vertical-align: -2px; fill: none; stroke: var(--deep-teal); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-/* Switched-off sources are listed for re-enabling only: one line each. */
-.source-group[data-group="off"] .source-row { padding: var(--space-3) 0; align-items: center; }
+.source-scanned { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.source-scanned .radar { width: 13px; height: 13px; margin-right: var(--space-1); vertical-align: -2px; stroke-width: 2; }
+/* Switched-off sources are kept for re-enabling only: name and switch. */
+.source-group[data-group="off"] .source-head { align-items: center; }
 .source-group[data-group="off"] .source-main h3 { font-size: var(--text-body); font-weight: 700; }
 .source-group[data-group="off"] .source-status { display: none; }
 
 /* Yield: the share that passed, then why the rest was dropped, as one bar. */
-.source-yield { grid-column: 2; min-width: 0; }
-/* Without a yield (an error, or switched off), the name takes its column too. */
-.source-row:not(:has(.source-yield)) .source-main { grid-column: 1 / 3; }
+.source-yield { min-width: 0; }
 .yield-figure { margin: 0; color: var(--ink-meta); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
-.yield-figure strong { margin-right: var(--space-1); color: var(--ink); font-size: var(--text-lead); font-weight: 800; }
+.yield-figure strong { margin-right: var(--space-1); color: var(--ink); font-size: var(--text-card-title-compact); font-weight: 800; line-height: 1.1; letter-spacing: -.02em; }
 .yield-bar { display: flex; gap: 2px; height: 8px; margin-top: var(--space-2); overflow: hidden; border-radius: 999px; }
 .yield-bar > span { flex-grow: 0; flex-shrink: 1; min-width: 3px; }
 .yield-pass { background: var(--ink-accent); }
@@ -294,22 +294,21 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
 .yield-legend button[aria-expanded="true"] { color: var(--ink-accent); font-weight: 700; }
 .swatch { flex: none; width: 8px; height: 8px; border-radius: var(--radius-control); }
 .legend-count { color: var(--ink-meta); font-weight: 700; font-variant-numeric: tabular-nums; }
-.source-action { grid-column: 3; justify-self: end; }
 /* Power switch: deep teal while the source is collected (like "save"), mist when off. */
-.source-switch { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: var(--radius-control); color: var(--paper); background: var(--deep-teal); }
+.source-switch { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: var(--radius-control); color: var(--paper); background: var(--deep-teal); }
 .source-switch:hover { background: var(--deep-teal-hover); }
 .source-switch[aria-checked="false"] { color: var(--ink-meta); background: var(--paper-secondary); }
 .source-switch[aria-checked="false"]:hover { color: var(--ink-accent); background: var(--paper-secondary-hover); }
 .source-switch svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
-/* Examples of one drop reason, opened from the legend, under its row. */
-.drop-panel { grid-column: 1 / -1; padding: var(--space-4) var(--space-6) var(--space-6); border-radius: var(--radius-control); background: var(--paper-secondary); animation: arrive .2s cubic-bezier(.2,.9,.2,1); }
+/* Examples of one drop reason, opened from the legend, inside its card. */
+.drop-panel { padding: var(--space-3) var(--space-4) var(--space-4); border-radius: var(--radius-control); background: var(--paper-secondary); animation: arrive .2s cubic-bezier(.2,.9,.2,1); }
 .drop-panel header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
 .drop-panel h4 { margin: 0; font-size: var(--text-control); font-weight: 800; }
 .drop-panel h4::first-letter { text-transform: uppercase; }
 .drop-panel h4 span { margin-left: var(--space-2); color: var(--ink-meta); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Two columns on wide sheets: twenty titles read as a short list, not a long page. */
-.drop-panel ul { margin: var(--space-3) 0 0; padding: 0; list-style: none; columns: 2 18rem; column-gap: var(--space-8); font-size: var(--text-control); line-height: 1.45; }
+.drop-panel ul { margin: var(--space-3) 0 0; padding: 0; list-style: none; font-size: var(--text-control); line-height: 1.45; }
 .drop-panel li { break-inside: avoid; padding-bottom: var(--space-2); }
 .drop-panel a { color: var(--ink-body); text-decoration-color: var(--paper-muted-line); text-decoration-thickness: 1px; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .drop-panel a:hover { color: var(--ink-accent); text-decoration-color: currentColor; }
@@ -320,7 +319,6 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
 .empty { padding: 30px; }
 .empty h1 { font-size: var(--text-title); line-height: 1.1; letter-spacing: -.025em; }
 .empty p { color: var(--night-text-muted); line-height: 1.6; }
-.primary { color: var(--night); background: var(--amber); border: 0; padding: var(--space-3) 18px; border-radius: var(--radius-control); font-size: var(--text-control); font-weight: 800; }
 
 /* Undo window for a rejection; the bar drains over the same 5 seconds. */
 .undo-toast { position: fixed; z-index: 5; left: 50%; bottom: var(--space-6); transform: translateX(-50%); width: min(520px, calc(100% - 32px)); display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); overflow: hidden; border-radius: var(--radius-message); color: var(--paper); background: var(--night-toast); box-shadow: 0 12px 32px rgba(0,0,0,.45); font-size: var(--text-control); animation: arrive .2s cubic-bezier(.2,.9,.2,1); }
@@ -341,10 +339,6 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
   .vacancy h1 { font-size: var(--text-title-compact); }
   .liked-card-body { padding: var(--space-6); }
   .source-sheet { padding: var(--space-1) var(--space-6) var(--space-6); }
-  .source-row { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-4); }
-  .source-yield { grid-column: 1 / -1; grid-row: 2; }
-  .source-action { grid-column: 2; grid-row: 1; }
-  .drop-panel { padding: var(--space-4); }
   .liked-card h2 { font-size: var(--text-card-title-compact); }
   /* No keyboard on a phone: two equal buttons, no keycaps. */
   .decision-dock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
@@ -360,11 +354,13 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
 }
 
 /* Source removal is a consequential preference change, so its confirmation stays in context. */
-.source-confirm { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2) var(--space-3); color: var(--ink-body); font-size: var(--text-meta); font-weight: 700; }
+.source-confirm { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2) var(--space-3); color: var(--ink-body); font-size: var(--text-meta); font-weight: 700; }
 .source-confirm .secondary { padding: var(--space-2) var(--space-3); }
 .text-action { padding: var(--space-2); border: 0; background: transparent; color: var(--ink-accent); font-size: var(--text-control); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   /* Keep focus legible without motion: no drift, only blur and fade. */
   .liked-card .liked-card-body { transform: none; }
+  /* Collapsed to a near-zero duration the sweep would flicker; it stands still, the amber colour says enough. */
+  .radar.sweeping .radar-sweep { animation: none; }
 }
