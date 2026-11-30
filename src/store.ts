@@ -1,6 +1,9 @@
 import { writeFile, readFile } from "node:fs/promises";
 import { isStale } from "./dates.js";
 import { dataPath, serializedWith } from "./data-files.js";
+import type { MatchProfile } from "./local-config.js";
+import { createMatcher } from "./match.js";
+import { extractCompanyFromText } from "./scrape.js";
 import { allSources, isTelegramChannel } from "./sources.js";
 import { digestPattern } from "./text.js";
 import type { RatedVacancy } from "./types.js";
@@ -11,12 +14,43 @@ export interface SavedVacancy extends RatedVacancy {
   id: string;
   status: VacancyStatus;
   decidedAt?: string;
+  /** Set when a full-board source succeeds without returning this liked vacancy. */
+  closedAt?: string;
+}
+
+/** Fit tier rank: strong (>= 12) → good (9..11) → review (< 9). */
+export function fitTierRank(score: number): number {
+  if (score >= 12) return 2;
+  if (score >= 9) return 1;
+  return 0;
+}
+
+/** Orders undecided cards by fit tier first, then newest publication date. */
+export function compareQueueOrder(
+  a: Pick<SavedVacancy, "score" | "publishedAt" | "fetchedAt" | "title">,
+  b: Pick<SavedVacancy, "score" | "publishedAt" | "fetchedAt" | "title">,
+): number {
+  const tierDiff = fitTierRank(b.score) - fitTierRank(a.score);
+  if (tierDiff) return tierDiff;
+  const dateA = a.publishedAt ?? a.fetchedAt;
+  const dateB = b.publishedAt ?? b.fetchedAt;
+  const dateDiff = dateB.localeCompare(dateA);
+  if (dateDiff) return dateDiff;
+  return b.score - a.score || a.title.localeCompare(b.title);
+}
+
+/** Returns vacancies with `"new"` cards ordered by `compareQueueOrder`. */
+export function sortQueue<T extends Pick<SavedVacancy, "status" | "score" | "publishedAt" | "fetchedAt" | "title">>(vacancies: T[]): T[] {
+  const queued = vacancies.filter((vacancy) => vacancy.status === "new").sort(compareQueueOrder);
+  const decided = vacancies.filter((vacancy) => vacancy.status !== "new");
+  return [...queued, ...decided];
 }
 
 const statePath = dataPath("vacancies.json");
 const rejectedPath = dataPath("rejected.json");
 const telegramChannelIds = new Set(allSources.filter(isTelegramChannel).map((source) => source.id));
 const feedSourceIds = new Set(allSources.filter((source) => source.keepsClosedPosts).map((source) => source.id));
+const sourceCompanyById = new Map(allSources.filter((source) => source.company).map((source) => [source.id, source.company!]));
 
 function normalize(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -65,19 +99,34 @@ function publication(fresh: RatedVacancy, stored?: SavedVacancy): Pick<SavedVaca
 // seeing one twice.
 const statusWeight: Record<VacancyStatus, number> = { new: 0, rejected: 1, liked: 2 };
 
-/**
- * Brings records written by earlier versions up to date: dates them, and
- * recomputes identities. Two records that turn out to be one vacancy keep the
- * user's decision (a like over a rejection over nothing).
- */
-function upgraded(vacancies: SavedVacancy[]): SavedVacancy[] {
+function inferredCompany(stored: SavedVacancy): string | undefined {
+  if (stored.company?.trim()) return stored.company.trim();
+  const fromSource = sourceCompanyById.get(stored.source);
+  if (fromSource) return fromSource;
+  if (telegramChannelIds.has(stored.source)) return extractCompanyFromText(stored.title, stored.snippet);
+  return undefined;
+}
+
+function deduplicateById(vacancies: SavedVacancy[]): SavedVacancy[] {
   const byId = new Map<string, SavedVacancy>();
-  for (const stored of vacancies) {
-    const vacancy = { ...stored, ...(stored.publishedAt ? {} : publication(stored)), id: vacancyId(stored) };
+  for (const vacancy of vacancies) {
     const known = byId.get(vacancy.id);
     if (!known || statusWeight[vacancy.status] > statusWeight[known.status]) byId.set(vacancy.id, vacancy);
   }
   return [...byId.values()];
+}
+
+/**
+ * Brings records written by earlier versions up to date: dates them, backfills
+ * company names, and recomputes identities. Two records that turn out to be one
+ * vacancy keep the user's decision (a like over a rejection over nothing).
+ */
+function upgraded(vacancies: SavedVacancy[]): SavedVacancy[] {
+  return deduplicateById(vacancies.map((stored) => {
+    const company = inferredCompany(stored);
+    const enriched = { ...stored, ...(company ? { company } : {}), ...(stored.publishedAt ? {} : publication(stored)) };
+    return { ...enriched, id: vacancyId(enriched) };
+  }));
 }
 
 async function readStoredVacancies(): Promise<SavedVacancy[]> {
@@ -129,42 +178,71 @@ export function isExpiredPost(vacancy: SavedVacancy, maxAgeDays: number | undefi
 export interface SourceMergeResult {
   /** Vacancies which were not stored before this merge. */
   added: number;
+  /** Newly added vacancies, ready for notifications. */
+  addedVacancies: SavedVacancy[];
+}
+
+export interface MergeSourceOptions {
+  /**
+   * Every open vacancy URL seen on a full-board source before profile filtering.
+   * Liked vacancies of `sourceId` absent from this set are marked `closedAt`.
+   */
+  openUrls?: ReadonlySet<string>;
+  now?: string;
 }
 
 /**
  * Replaces one source's undecided vacancies with its latest results. Other
- * sources are untouched, so a failed source keeps its earlier queue. Existing
- * records keep their position and new ones are appended, so the card the user
- * is looking at does not jump while collection is still running. A post
+ * sources are untouched, so a failed source keeps its earlier queue. A post
  * already stored from another channel is not added again.
  */
-export function mergeSourceVacancies(sourceId: string, incoming: RatedVacancy[]): Promise<SourceMergeResult> {
+export function mergeSourceVacancies(sourceId: string, incoming: RatedVacancy[], options: MergeSourceOptions = {}): Promise<SourceMergeResult> {
   return serialized(async () => {
+    const now = options.now ?? new Date().toISOString();
     const existing = (await readStoredVacancies()).filter((vacancy) => !isNoise(vacancy));
     const incomingById = new Map<string, RatedVacancy>();
     for (const vacancy of incoming) if (!incomingById.has(vacancyId(vacancy))) incomingById.set(vacancyId(vacancy), vacancy);
 
     const merged: SavedVacancy[] = [];
     for (const vacancy of existing) {
-      const fresh = incomingById.get(vacancy.id);
-      if (fresh) {
-        merged.push({ ...fresh, ...publication(fresh, vacancy), id: vacancy.id, status: vacancy.status, decidedAt: vacancy.decidedAt });
-        incomingById.delete(vacancy.id);
+      let freshId = incomingById.has(vacancy.id) ? vacancy.id : undefined;
+      // A stored record collected before company extraction had a source-based id;
+      // link it to the newly companied vacancy by URL or same-source title.
+      if (!freshId && !vacancy.company) {
+        const normTitle = normalize(vacancy.title);
+        for (const [candidateId, candidate] of incomingById) {
+          if (!candidate.company) continue;
+          if (candidate.url === vacancy.url || (vacancy.source === sourceId && normalize(candidate.title) === normTitle)) {
+            freshId = candidateId;
+            break;
+          }
+        }
+      }
+      const fresh = freshId ? incomingById.get(freshId) : undefined;
+      if (fresh && freshId) {
+        merged.push({ ...fresh, ...publication(fresh, vacancy), id: freshId, status: vacancy.status, decidedAt: vacancy.decidedAt });
+        incomingById.delete(freshId);
       } else if (vacancy.source !== sourceId || vacancy.status !== "new") {
-        // Keep decisions for jobs that have disappeared temporarily from the source.
-        merged.push(vacancy);
+        // On a full-board source, track whether a liked role is still listed.
+        if (vacancy.source === sourceId && vacancy.status === "liked" && options.openUrls) {
+          const { closedAt, ...open } = vacancy;
+          merged.push(options.openUrls.has(vacancy.url) ? open : { ...open, closedAt: closedAt ?? now });
+        } else {
+          merged.push(vacancy);
+        }
       }
     }
     const crossPosts = new Set(existing.filter((vacancy) => vacancy.source !== sourceId).map(crossPostKey).filter(Boolean));
-    let added = 0;
+    const addedVacancies: SavedVacancy[] = [];
     for (const [id, vacancy] of incomingById) {
       const key = crossPostKey(vacancy);
       if (key && crossPosts.has(key)) continue;
-      merged.push({ ...vacancy, ...publication(vacancy), id, status: "new" });
-      added += 1;
+      const saved: SavedVacancy = { ...vacancy, ...publication(vacancy), id, status: "new" };
+      merged.push(saved);
+      addedVacancies.push(saved);
     }
-    await saveVacancies(merged);
-    return { added };
+    await saveVacancies(deduplicateById(merged));
+    return { added: addedVacancies.length, addedVacancies };
   });
 }
 
@@ -186,5 +264,40 @@ export function setVacancyStatus(id: string, status: VacancyStatus): Promise<Sav
     vacancy.decidedAt = status === "new" ? undefined : new Date().toISOString();
     await saveVacancies(vacancies);
     return vacancy;
+  });
+}
+
+/**
+ * Re-evaluates undecided (`"new"`) cards against an updated profile: updates
+ * scores and reasons on cards that still fit, removes undecided ones that no
+ * longer pass, and leaves `"liked"` and `"rejected"` decisions intact.
+ */
+export function rerateQueuedVacancies(profile: MatchProfile): Promise<{ kept: number; dropped: number }> {
+  return serialized(async () => {
+    const match = createMatcher(profile);
+    const vacancies = await readStoredVacancies();
+    const next: SavedVacancy[] = [];
+    let kept = 0;
+    let dropped = 0;
+    for (const vacancy of vacancies) {
+      if (vacancy.status !== "new") {
+        const refreshed = match(vacancy);
+        next.push(refreshed ? { ...vacancy, score: refreshed.score, reasons: refreshed.reasons } : vacancy);
+        continue;
+      }
+      if (isExpiredPost(vacancy, profile.maxAgeDays)) {
+        dropped += 1;
+        continue;
+      }
+      const rated = match(vacancy);
+      if (rated) {
+        next.push({ ...vacancy, score: rated.score, reasons: rated.reasons });
+        kept += 1;
+      } else {
+        dropped += 1;
+      }
+    }
+    await saveVacancies(next);
+    return { kept, dropped };
   });
 }

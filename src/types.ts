@@ -4,6 +4,8 @@ export type SourceId = string;
 export interface Source {
   id: SourceId;
   name: string;
+  /** Employer name for single-company career sites; used when a vacancy has none of its own. */
+  company?: string;
   url: string;
   /** Further listing pages or searches on the same source, collected after `url`. */
   extraUrls?: string[];
@@ -36,11 +38,16 @@ export interface Source {
    * - `peopleforce`: a PeopleForce career site's `.json` pages (see `src/peopleforce.ts`).
    * - `greenhouse`: `url` and `extraUrls` are Greenhouse Job Board API URLs (see `src/greenhouse.ts`).
    * - `ashby`: `url` is an Ashby job posting API URL (see `src/ashby.ts`).
+   * - `pinpoint`: `url` is a Pinpoint `postings.json` feed URL (see `src/pinpoint.ts`).
+   * - `lever`: `url` is a Lever postings API URL (see `src/lever.ts`).
+   * - `workable`: `url` is a Workable widget API URL (see `src/workable.ts`).
+   * - `smartrecruiters`: `url` is a SmartRecruiters postings API URL (see `src/smartrecruiters.ts`).
+   * - `getmatch`: Getmatch's public `/api/offers` JSON API (see `src/getmatch.ts`).
    * - `himalayas`: `url` and `extraUrls` are Himalayas search API URLs (see `src/himalayas.ts`).
    * - `hh`: `url` is an hh.ru or hh.kz search page, searched by the profile's roles (see `src/hh.ts`).
    * All of them ignore `card` and `detailDescription`.
    */
-  format?: "json-ld" | "rss" | "tribe" | "tilda-feed" | "peopleforce" | "greenhouse" | "ashby" | "himalayas" | "hh";
+  format?: "json-ld" | "rss" | "tribe" | "tilda-feed" | "peopleforce" | "greenhouse" | "ashby" | "pinpoint" | "lever" | "workable" | "smartrecruiters" | "getmatch" | "himalayas" | "hh";
   /** The supplied URLs already select remote vacancies where the source supports it. */
   remoteByDefault: boolean;
   /**
@@ -49,6 +56,11 @@ export interface Source {
    * Career boards list only open vacancies and keep long-open ones.
    */
   keepsClosedPosts?: boolean;
+  /**
+   * The source lists all currently open roles (a company career board, not a
+   * paginated search). A liked vacancy missing from a successful run is marked closed.
+   */
+  tracksOpenings?: boolean;
   /** RSS only: item titles read "Company: Role" (We Work Remotely). */
   companyInTitle?: boolean;
   /** Paths which identify a vacancy detail link on this particular source. */

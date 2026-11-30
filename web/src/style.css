@@ -83,7 +83,7 @@
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--night); }
 button, a { font: inherit; }
 button { cursor: pointer; }
-button:focus-visible, a:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
 /* The amber ring disappears on the cream card (1.55:1); use the card's accent there. */
 .vacancy :focus-visible, .liked-card :focus-visible { outline-color: var(--ink-accent); }
 ::selection { background: var(--amber); color: var(--night); }
@@ -128,6 +128,7 @@ nav span { font-size: var(--text-micro); margin-left: var(--space-1); font-varia
 .vacancy-meta { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
 .meta-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-3); row-gap: var(--space-1); }
 .age { color: var(--ink-meta); font-size: var(--text-meta); }
+.closed-mark { color: var(--ink-body); font-size: var(--text-meta); font-weight: 700; }
 .source { color: var(--ink-meta); font-size: var(--text-meta); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .fit { flex: none; padding: var(--space-1) 10px; border-radius: 999px; font-size: var(--text-meta); font-weight: 700; white-space: nowrap; }
 .fit[data-tone="strong"] { color: var(--paper); background: var(--ink-accent); }
@@ -357,6 +358,42 @@ h1, h2 { margin: 0; font-weight: 800; text-wrap: balance; }
 .source-confirm { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2) var(--space-3); color: var(--ink-body); font-size: var(--text-meta); font-weight: 700; }
 .source-confirm .secondary { padding: var(--space-2) var(--space-3); }
 .text-action { padding: var(--space-2); border: 0; background: transparent; color: var(--ink-accent); font-size: var(--text-control); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+
+/* Profile editor: same paper sheet as Sources, with chip lists, switches and sticky save bar. */
+.profile-sheet input { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--paper-muted-line); border-radius: var(--radius-control); padding: var(--space-2) var(--space-3); font-size: var(--text-control); }
+.profile-sheet input::placeholder { color: var(--ink-meta); }
+.profile-sheet button:disabled { opacity: .48; cursor: default; }
+.profile-preview-card { display: grid; gap: var(--space-4); margin-top: var(--space-4); padding: var(--space-4); border: 1px solid var(--paper-line); border-radius: var(--radius-source-card); background: var(--paper-raised); }
+.swatch-alert { background: var(--ink); }
+.profile-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-4); }
+.field-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-4); border: 1px solid var(--paper-line); border-radius: var(--radius-source-card); background: var(--paper-raised); }
+.field-title { color: var(--ink); font-size: var(--text-lead); font-weight: 800; line-height: 1.25; }
+.field-hint { margin: 0; color: var(--ink-meta); font-size: var(--text-meta); line-height: 1.45; }
+.phrase-list { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-1) 0 0; padding: 0; list-style: none; }
+.phrase-chip { display: inline-flex; align-items: center; gap: var(--space-1); padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--chip-mint); color: var(--chip-ink); font-size: var(--text-meta); font-weight: 700; }
+.phrase-chip button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 999px; color: var(--chip-ink); background: transparent; }
+.phrase-chip button:hover { background: var(--paper-secondary-hover); }
+.phrase-chip svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.phrase-add { display: flex; gap: var(--space-2); margin-top: auto; padding-top: var(--space-2); }
+.phrase-add input { flex: 1; min-width: 0; }
+.phrase-add .secondary { padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); }
+.profile-switches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-4); }
+.switch-card { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--paper-line); border-radius: var(--radius-source-card); background: var(--paper-raised); }
+.switch-copy { min-width: 0; }
+.switch-copy h3 { margin: 0; font-size: var(--text-body); font-weight: 800; line-height: 1.3; }
+.switch-copy p { margin: var(--space-1) 0 0; color: var(--ink-meta); font-size: var(--text-meta); line-height: 1.4; }
+.profile-numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-4); }
+.number-input { width: 120px; margin-top: auto; font-variant-numeric: tabular-nums; font-weight: 700; }
+.profile-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); margin: var(--space-8) 0 0; padding: var(--space-4) 0 0; border-top: 1px solid var(--paper-line); }
+.profile-actions.is-dirty { position: sticky; bottom: 0; z-index: 2; margin: var(--space-8) calc(-1 * var(--space-8)) calc(-1 * var(--space-6)); padding: var(--space-4) var(--space-8); border-radius: 0 0 var(--radius-card) var(--radius-card); background: var(--paper); }
+.profile-dirty-state { margin: 0; color: var(--ink-meta); font-size: var(--text-control); font-weight: 700; }
+
+@media (max-width: 650px) {
+  .topbar nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .topbar nav button { white-space: nowrap; }
+  .profile-fields, .profile-switches, .profile-numbers { grid-template-columns: minmax(0, 1fr); }
+  .profile-actions.is-dirty { margin: var(--space-6) calc(-1 * var(--space-6)) calc(-1 * var(--space-6)); padding: var(--space-4) var(--space-6); }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   /* Keep focus legible without motion: no drift, only blur and fade. */

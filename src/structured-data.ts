@@ -66,6 +66,24 @@ function linkedVacancies(html: string, pageUrl: string, source: Source): Array<{
 }
 
 /**
+ * Built In omits `hiringOrganization` from its listing `ItemList`, while each
+ * HTML card on the same page carries `<a data-id="company-title" data-builtin-track-job-id="…">`.
+ */
+export function listingCompaniesByJobId(html: string): Map<string, string> {
+  const byJobId = new Map<string, string>();
+  for (const [, attrs, inner] of html.matchAll(/<a\s([^>]*data-id=["']company-title["'][^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const id = attrs.match(/data-builtin-track-job-id=["'](\d+)["']/i)?.[1];
+    const company = decodeEntities(inner.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    if (id && company) byJobId.set(id, company);
+  }
+  return byJobId;
+}
+
+function jobIdFromUrl(url: string): string | undefined {
+  return new URL(url).pathname.match(/\/(\d+)\/?$/)?.[1];
+}
+
+/**
  * Reads the listing pages in order and stops at the first one without
  * vacancies, so spare pages in `extraUrls` cost one request at most. A first
  * page without an `ItemList` falls back to its vacancy links, which carry
@@ -74,21 +92,28 @@ function linkedVacancies(html: string, pageUrl: string, source: Source): Array<{
 async function listVacancies(source: Source): Promise<{ vacancies: Vacancy[]; summaries: boolean }> {
   const seen = new Set<string>();
   const vacancies: Vacancy[] = [];
-  const add = (url: string, title: string, snippet: string) => {
+  const add = (url: string, title: string, snippet: string, company?: string) => {
     if (!title || seen.has(url) || !isVacancyUrl(source, url)) return;
     seen.add(url);
-    vacancies.push(sourceVacancy(source, { title, url, snippet }));
+    vacancies.push(sourceVacancy(source, { title, ...(company ? { company } : {}), url, snippet }));
   };
   for (const [index, pageUrl] of [source.url, ...(source.extraUrls ?? [])].entries()) {
     const html = await fetchText(pageUrl);
+    const companiesByJobId = listingCompaniesByJobId(html);
     const items = nodeOfType<{ itemListElement?: ListItem[] }>(jsonLdNodes(html), "ItemList")?.itemListElement;
     if (!items && index === 0) {
-      for (const link of linkedVacancies(html, pageUrl, source)) add(link.url, link.title, "");
+      for (const link of linkedVacancies(html, pageUrl, source)) {
+        const id = jobIdFromUrl(link.url);
+        add(link.url, link.title, "", id ? companiesByJobId.get(id) : undefined);
+      }
       return { vacancies, summaries: false };
     }
     if (!items?.length) break;
     for (const item of items) {
-      if (item.name && item.url) add(new URL(item.url, pageUrl).href, item.name.trim(), tidyLines(item.description ?? ""));
+      if (!item.name || !item.url) continue;
+      const href = new URL(item.url, pageUrl).href;
+      const id = jobIdFromUrl(href);
+      add(href, item.name.trim(), tidyLines(item.description ?? ""), id ? companiesByJobId.get(id) : undefined);
     }
   }
   // An ItemList of names alone (HireHi) says no more than links do.
@@ -105,8 +130,10 @@ export async function collectJsonLd(
   source: Source,
   rate: (vacancies: Vacancy[]) => RatedVacancy[],
   titleCheck: (title: string) => boolean = () => true,
+  onListed?: (vacancies: Vacancy[]) => void,
 ): Promise<RatedVacancy[]> {
   const { vacancies, summaries } = await listVacancies(source);
+  onListed?.(vacancies);
   // Titles alone cannot show the work format, so they only pick which pages to open.
   return rate(await withJobPostings(summaries ? rate(vacancies) : vacancies.filter((vacancy) => titleCheck(vacancy.title))));
 }

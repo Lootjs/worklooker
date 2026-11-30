@@ -8,7 +8,7 @@ import type { RatedVacancy } from "./types.js";
 // The store reads its folder when first imported: point it at a scratch one.
 const directory = await mkdtemp(join(tmpdir(), "worklooker-store-"));
 process.env.WORKLOOKER_DATA_DIR = directory;
-const { mergeSourceVacancies, pruneInactiveSources, readVacancies, setVacancyStatus, vacancyId } = await import("./store.js");
+const { mergeSourceVacancies, pruneInactiveSources, readVacancies, rerateQueuedVacancies, setVacancyStatus, sortQueue, vacancyId } = await import("./store.js");
 const { CollectionBusyError, isCollectionRunning, serializedWith, withCollectionLock } = await import("./data-files.js");
 type Saved = Awaited<ReturnType<typeof readVacancies>>[number];
 
@@ -97,6 +97,60 @@ describe("store", () => {
     const [vacancy] = await readVacancies();
     await Promise.all([setVacancyStatus(vacancy.id, "liked"), mergeSourceVacancies("board", [rated("Tech Lead"), rated("CTO")])]);
     assert.equal((await readVacancies()).find((item) => item.title === "Tech Lead")?.status, "liked");
+  });
+
+  it("orders queued cards by fit tier, then newest publication date", () => {
+    const ordered = sortQueue([
+      saved("Review Fresh", "new", { score: 7, publishedAt: "2026-11-29T00:00:00.000Z" }),
+      saved("Strong Older", "new", { score: 14, publishedAt: "2026-11-10T00:00:00.000Z" }),
+      saved("Good Fresh", "new", { score: 9, publishedAt: "2026-11-28T00:00:00.000Z" }),
+      saved("Strong Fresh", "new", { score: 12, publishedAt: "2026-11-27T00:00:00.000Z" }),
+    ]);
+    assert.deepEqual(ordered.map((item) => item.title), ["Strong Fresh", "Strong Older", "Good Fresh", "Review Fresh"]);
+  });
+
+  it("marks a liked vacancy closed when absent from openUrls, and clears it if reopened", async () => {
+    const liked = saved("Tech Lead", "liked", { url: "https://example.com/1" });
+    await store([liked]);
+    await mergeSourceVacancies("board", [], { openUrls: new Set(["https://example.com/2"]), now: "2026-11-25T12:00:00.000Z" });
+    assert.equal((await readVacancies())[0]?.closedAt, "2026-11-25T12:00:00.000Z");
+
+    // Still open on the board, even if a stricter profile filtered it out of `incoming`.
+    await mergeSourceVacancies("board", [], { openUrls: new Set(["https://example.com/1"]) });
+    assert.equal((await readVacancies())[0]?.closedAt, undefined);
+  });
+
+  it("preserves past rejection when a company-less record later gains a company", async () => {
+    await store([saved("Staff Frontend Engineer", "rejected", { source: "builtin-frontend", url: "https://builtin.com/job/staff-frontend-engineer/9351521" })]);
+    const { added } = await mergeSourceVacancies("builtin-frontend", [
+      rated("Staff Frontend Engineer", { source: "builtin-frontend", company: "PrizePicks", url: "https://builtin.com/job/staff-frontend-engineer/9351521" }),
+    ]);
+    assert.equal(added, 0);
+    const all = await readVacancies();
+    assert.equal(all.length, 1);
+    assert.equal(all[0]?.status, "rejected");
+    assert.equal(all[0]?.company, "PrizePicks");
+  });
+
+  it("re-rates queued cards on profile save while keeping liked and rejected decisions", async () => {
+    await store([
+      saved("Frontend Lead", "new", { snippet: "Remote TypeScript role", score: 11 }),
+      saved("Backend Developer", "new", { snippet: "Remote Go role", score: 7 }),
+      saved("Backend Developer", "liked", { company: "SavedCo", snippet: "Remote Go role", score: 7 }),
+    ]);
+    const result = await rerateQueuedVacancies({
+      roles: ["frontend lead"],
+      field: ["frontend"],
+      seniority: ["senior"],
+      skills: ["TypeScript"],
+      remoteOnly: true,
+      preferRussian: false,
+      minScore: 6,
+    });
+    assert.deepEqual(result, { kept: 1, dropped: 1 });
+    const remaining = await readVacancies();
+    assert.deepEqual(remaining.map((item) => `${item.title}:${item.status}`), ["Frontend Lead:new", "Backend Developer:liked"]);
+    assert.equal(remaining[0]?.score, 12);
   });
 });
 

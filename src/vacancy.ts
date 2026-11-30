@@ -13,12 +13,14 @@ type VacancyFields = Omit<Vacancy, "source" | "sourceName" | "remoteByDefault" |
 
 /** A vacancy read from `source` now: fills in where it came from and trims the description. */
 export function sourceVacancy(source: Source, fields: VacancyFields): Vacancy {
+  const company = fields.company?.trim() || source.company?.trim();
   return {
     source: source.id,
     sourceName: source.name,
     remoteByDefault: source.remoteByDefault,
     fetchedAt: new Date().toISOString(),
     ...fields,
+    ...(company ? { company } : {}),
     snippet: fields.snippet.slice(0, maxSnippetLength),
   };
 }

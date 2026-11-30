@@ -1,10 +1,14 @@
 import { readLocalConfig } from "./local-config.js";
 import { ashbyBoardUrl } from "./ashby.js";
 import { greenhouseBoardUrl } from "./greenhouse.js";
+import { leverBoardUrl } from "./lever.js";
+import { pinpointBoardUrl } from "./pinpoint.js";
+import { smartRecruitersBoardUrl } from "./smartrecruiters.js";
 import { tildaFeedUrl } from "./tilda.js";
+import { workableBoardUrl } from "./workable.js";
 import type { Source } from "./types.js";
 
-function telegramSource(id: string, name: string, handle: string, remoteByDefault = false): Source {
+export function telegramSource(id: string, name: string, handle: string, remoteByDefault = false): Source {
   return {
     id,
     name,
@@ -46,25 +50,29 @@ function builtInSource(id: string, name: string, search: string, pages = 10): So
  * A Teamtailor career site, read from its RSS feed: one request returns every
  * opening with its full description, remote status and location.
  */
-function teamtailorSource(id: string, name: string, origin: string): Source {
+export function teamtailorSource(id: string, name: string, origin: string): Source {
   return {
     id,
     name,
+    company: name,
     url: new URL("/jobs.rss", origin).href,
     format: "rss",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/jobs\/\d+-/],
   };
 }
 
 /** A PeopleForce career site, read from its `.json` pages; `origin` is the company's subdomain. */
-function peopleforceSource(id: string, name: string, origin: string): Source {
+export function peopleforceSource(id: string, name: string, origin: string): Source {
   return {
     id,
     name,
+    company: name,
     url: new URL("/careers", origin).href,
     format: "peopleforce",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/careers\/v\/\d+-/],
   };
 }
@@ -74,7 +82,7 @@ function peopleforceSource(id: string, name: string, origin: string): Source {
  * career.habr.com/companies/<alias>. Recruiting agencies often publish here
  * rather than on their own sites.
  */
-function habrCareerSource(id: string, name: string, company: string): Source {
+export function habrCareerSource(id: string, name: string, company: string): Source {
   const listing = `https://career.habr.com/companies/${company}/vacancies`;
   return {
     id,
@@ -85,6 +93,7 @@ function habrCareerSource(id: string, name: string, company: string): Source {
     card: { item: ".vacancy-card", title: "a.vacancy-card__title-link", company: ".vacancy-card__company" },
     detailDescription: ".vacancy-description__text",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/vacancies\/\d+$/],
   };
 }
@@ -94,20 +103,78 @@ function habrCareerSource(id: string, name: string, company: string): Source {
  * or "board":{"token":…} in a careers page that embeds them). Read through
  * Greenhouse's public Job Board API.
  */
-function greenhouseSource(id: string, name: string, boards: string[], vacancyPath: RegExp): Source {
+export function greenhouseSource(id: string, name: string, boards: string[], vacancyPath: RegExp): Source {
   const [first, ...rest] = boards.map(greenhouseBoardUrl);
-  return { id, name, url: first, extraUrls: rest, format: "greenhouse", remoteByDefault: false, vacancyPathPatterns: [vacancyPath] };
+  return { id, name, company: name, url: first, extraUrls: rest, format: "greenhouse", remoteByDefault: false, tracksOpenings: true, vacancyPathPatterns: [vacancyPath] };
 }
 
 /** A company's Ashby job board, by the slug in jobs.ashbyhq.com/<slug>. */
-function ashbySource(id: string, name: string, slug: string): Source {
+export function ashbySource(id: string, name: string, slug: string): Source {
   return {
     id,
     name,
+    company: name,
     url: ashbyBoardUrl(slug),
     format: "ashby",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [new RegExp(`^/${slug}/[0-9a-f-]{36}$`, "i")],
+  };
+}
+
+/** A company's Pinpoint job board, by the subdomain in <slug>.pinpointhq.com. */
+export function pinpointSource(id: string, name: string, slug: string, company = name): Source {
+  return {
+    id,
+    name,
+    company,
+    url: pinpointBoardUrl(slug),
+    format: "pinpoint",
+    remoteByDefault: false,
+    tracksOpenings: true,
+    vacancyPathPatterns: [/^\/(?:[a-z]{2}\/)?(?:postings|jobs)\/[\w-]+$/i],
+  };
+}
+
+/** A company's Lever job board, by the slug in jobs.lever.co/<slug>. */
+export function leverSource(id: string, name: string, slug: string): Source {
+  return {
+    id,
+    name,
+    company: name,
+    url: leverBoardUrl(slug),
+    format: "lever",
+    remoteByDefault: false,
+    tracksOpenings: true,
+    vacancyPathPatterns: [new RegExp(`^/${slug}/[0-9a-f-]{36}$`, "i")],
+  };
+}
+
+/** A company's Workable job board, by the slug in apply.workable.com/<slug>. */
+export function workableSource(id: string, name: string, slug: string): Source {
+  return {
+    id,
+    name,
+    company: name,
+    url: workableBoardUrl(slug),
+    format: "workable",
+    remoteByDefault: false,
+    tracksOpenings: true,
+    vacancyPathPatterns: [/^\/(?:[^/]+\/)?j\/[A-Z0-9]+$/i],
+  };
+}
+
+/** A company's SmartRecruiters board, by the identifier in jobs.smartrecruiters.com/<id>. */
+export function smartRecruitersSource(id: string, name: string, identifier: string): Source {
+  return {
+    id,
+    name,
+    company: name,
+    url: smartRecruitersBoardUrl(identifier),
+    format: "smartrecruiters",
+    remoteByDefault: false,
+    tracksOpenings: true,
+    vacancyPathPatterns: [new RegExp(`^/${identifier}/\\d+`, "i")],
   };
 }
 
@@ -115,14 +182,10 @@ export const sources: Source[] = [
   {
     id: "getmatch",
     name: "Getmatch",
-    // The SEO path pre-filters to remote Lead / Manager roles; the generic
-    // first page is mostly unrelated specialities.
-    url: "https://getmatch.ru/vacancies/remote/lead",
-    // Vacancy cards are rendered by script after page load; a fixed pause
-    // misses them when the browser is busy with other sources.
-    waitForSelector: 'a[href^="/vacancies/"][href*="s=offers"]',
+    url: "https://getmatch.ru/vacancies?l=remote",
+    format: "getmatch",
     remoteByDefault: true,
-    vacancyPathPatterns: [/^\/vacancies\/\d+-/],
+    vacancyPathPatterns: [/^\/vacancies\/\d+/],
   },
   {
     id: "geekjob",
@@ -139,16 +202,10 @@ export const sources: Source[] = [
     vacancyPathPatterns: [/^\/vacancy\/[0-9a-f]{24}$/],
   },
   {
-    id: "wantapply",
-    name: "Wantapply",
-    url: "https://wantapply.com/?workplaceTypes=remote",
-    remoteByDefault: true,
-    vacancyPathPatterns: [/^\/(vacancies|jobs?)\//],
-  },
-  {
     id: "remocate",
     name: "Remocate",
     url: "https://www.remocate.app/?workType=remote",
+    card: { item: 'a[href^="/jobs/"]', title: "h2", company: "h2 + p" },
     remoteByDefault: true,
     vacancyPathPatterns: [/^\/jobs\//],
   },
@@ -157,32 +214,29 @@ export const sources: Source[] = [
   telegramSource("young-relocate", "Relocate", "young_relocate"),
   telegramSource("opento-dev", "Dev Jobs", "opento_dev"),
   telegramSource("remote-jobs-relocate", "Remote Jobs Relocate", "remote_jobs_relocate"),
-  {
-    id: "tabby",
-    name: "Tabby careers",
-    url: "https://tabby.ai/en-AE/careers#careers",
-    // Openings are injected from Pinpoint after the page has loaded.
-    waitForSelector: 'a[href*="pinpointhq.com/"][href*="/jobs/"]',
-    remoteByDefault: false,
-    vacancyPathPatterns: [/^\/(?:[a-z]{2}\/)?jobs\/\d+$/],
-  },
+  pinpointSource("tabby", "Tabby careers", "tabby", "Tabby"),
   {
     id: "uzum",
     name: "Uzum careers",
+    company: "Uzum",
     url: "https://people.uzum.com/career/ru/vacancies",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/career\/ru\/vacancies\//, /\/vacanc/],
   },
   {
     id: "emex",
     name: "EMEX careers",
+    company: "EMEX",
     url: "https://emex.huntflow.io/",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/\/vacanc/, /\/jobs?\//],
   },
   {
     id: "plata",
     name: "Plata careers",
+    company: "Plata",
     // One page lists every opening; the cards are rendered after page load.
     url: "https://plata.careers/vacancy",
     waitForSelector: 'a[href*="/vacancy/details?id="]',
@@ -190,9 +244,10 @@ export const sources: Source[] = [
     card: { item: 'a[href*="/vacancy/details?id="]', title: "h3" },
     detailDescription: ".content",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/vacancy\/details$/],
   },
-  builtInSource("snoonu", "Snoonu", "/jobs/remote?companyId=198996&allLocations=true"),
+  { ...builtInSource("snoonu", "Snoonu", "/jobs/remote?companyId=198996&allLocations=true"), company: "Snoonu", tracksOpenings: true },
   // Built In searches: remote front-end roles, and engineering managers, whom
   // the front-end category misses. The profile filter decides the rest.
   builtInSource("builtin-frontend", "Built In: Front End", "/jobs/remote/dev-engineering/front-end"),
@@ -201,9 +256,11 @@ export const sources: Source[] = [
   {
     id: "tribe",
     name: "Tribe",
+    company: "Tribe",
     url: "https://tribe.com.cy/jobs",
     format: "tribe",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/jobs\/\d+$/],
   },
   {
@@ -214,6 +271,7 @@ export const sources: Source[] = [
     url: tildaFeedUrl("768227718941"),
     format: "tilda-feed",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/jobs\/[\w-]+$/],
   },
   peopleforceSource("altegio", "Altegio", "https://altegio.peopleforce.io"),
@@ -222,10 +280,12 @@ export const sources: Source[] = [
   {
     id: "wisebits",
     name: "Wisebits",
+    company: "Wisebits",
     // The home page lists bare titles; each vacancy page has a JobPosting.
     url: "https://wisebits.com/",
     format: "json-ld",
     remoteByDefault: false,
+    tracksOpenings: true,
     vacancyPathPatterns: [/^\/vacancies\/\d+-/],
   },
   // One board per hiring country; the same role repeats on most of them.
@@ -244,6 +304,7 @@ export const sources: Source[] = [
   ashbySource("elevenlabs", "ElevenLabs", "elevenlabs"),
   ashbySource("railway", "Railway", "railway"),
   ashbySource("deepnote", "Deepnote", "deepnote"),
+  leverSource("spotify", "Spotify", "spotify"),
   // Curated from the supplied catalogue: broad enough for leadership roles,
   // while the profile matcher still rejects non-remote and junior posts.
   telegramSource("it-vakansii-udalenka", "IT & Digital — Remote and Office", "it_vakansii_udalenka"),

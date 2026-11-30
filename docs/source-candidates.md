@@ -5,6 +5,7 @@
 Вердикты:
 
 - **добавлен** — источник есть в `src/sources.ts`;
+- **подходит** — прошёл проверку (`pnpm source:probe`), доля прохода и вакансии подходят для добавления в `src/sources.ts`;
 - **нет свежих подходящих** — читается, но за последние 30 дней нет вакансий, проходящих профиль; проверить снова через 30 дней;
 - **мало подходящих** — читается, подходящие есть, но их единицы и они повторяют уже добавленные источники; проверить снова через 30 дней;
 - **недоступен** — закрытое веб-превью, приватный канал, группа, страница не загружается; проверить снова через 90 дней;
@@ -18,6 +19,32 @@
 | We Work Remotely | площадка | https://weworkremotely.com | 2026-11-20 | добавлен | RSS по категориям (full-stack, front-end, management) с регионом; прошло 4 из 162 |
 | Wargaming | площадка | https://wargaming.com/en/careers/ | 2026-11-24 | добавлен | по просьбе пользователя; сайт показывает вакансии с доски Greenhouse `wargamingen`, читается её публичным API; 36 вакансий, копии роли по офисам склеиваются в 21; офисные роли в геймдеве, на первой проверке профиль не прошла ни одна |
 | hh.kz | площадка | https://hh.kz | 2026-11-25 | добавлен | по просьбе пользователя; API без токена отвечает 403, а страница поиска отдаёт выдачу JSON-ом в `HH-Lux-InitialState`, без входа и капчи; `robots.txt` закрывает `/vacancy/*`, поэтому вместо полного текста — сниппеты (требования, обязанности, условия); запрос `NAME:(роли) AND (field)` с удалёнкой: 47 вакансий, прошло 15, 17 отсеяны по России; у большинства прошедших регион — российский город, но это часто рекрутинговое агентство, а работодатель за рубежом, поэтому по региону не фильтруем |
+| Tabby | площадка | https://tabby.pinpointhq.com | 2026-11-30 | добавлен | переведён с браузерного чтения `tabby.ai` на публичный JSON Pinpoint (`postings.json`); 30 вакансий (8 удалённых), прошла 1 (`Engineering Manager`, 3.3%) с полным описанием |
+| Spotify | площадка | https://jobs.lever.co/spotify | 2026-11-30 | добавлен | публичный JSON API Lever; 89 вакансий (22 удалённых), прошло 4 (`Senior Engineering Manager`, `Full Stack Engineer`, 4.5%) |
+| Rydoo | площадка | https://apply.workable.com/rydoo | 2026-11-30 | нет свежих подходящих | Workable v3 API: 18 вакансий, руководящие инженерные роли гибридные (`workplace: hybrid`), полностью удалённых целевых нет |
+| Yodeck | площадка | https://apply.workable.com/yodeck | 2026-11-30 | нет свежих подходящих | Workable v3 API: 9 вакансий, инженерные роли гибридные или офисные, полностью удалённых целевых нет |
+| Veeva | площадка | https://jobs.lever.co/veeva | 2026-11-30 | мало подходящих | Lever API: 402 вакансии (324 удалённых), прошла 1 консалтинговая роль (доля прохода 0.2%) |
+| Neon | площадка | https://jobs.lever.co/neon | 2026-11-30 | нет свежих подходящих | Lever API: 9 вакансий (7 удалённых), но сейчас нет целевых ролей профиля |
+| Sonatype | площадка | https://jobs.lever.co/sonatype | 2026-11-30 | нет свежих подходящих | Lever API: 12 вакансий (6 удалённых), подходящих под профиль нет |
+| Coupa | площадка | https://jobs.lever.co/coupa | 2026-11-30 | нет свежих подходящих | Lever API: 40 вакансий (15 удалённых), подходящих под профиль нет |
+| Binance | площадка | https://jobs.lever.co/binance | 2026-11-30 | нет свежих подходящих | Lever API: 4 вакансии (1 удалённая), подходящих нет |
+| Palantir | площадка | https://jobs.lever.co/palantir | 2026-11-30 | нет свежих подходящих | Lever API: 158 вакансий (почти все офисные), подходящих нет |
+| Zoox | площадка | https://jobs.lever.co/zoox | 2026-11-30 | нет свежих подходящих | Lever API: 243 офисные вакансии в США, удалённых нет |
+| Epignosis | площадка | https://apply.workable.com/epignosis | 2026-11-30 | нет свежих подходящих | Workable API: 13 вакансий (1 удалённая), целевых ролей нет |
+| Skroutz | площадка | https://apply.workable.com/skroutz | 2026-11-30 | нет свежих подходящих | Workable API: 9 офисных вакансий в Афинах, удалённых нет |
+| LearnWorlds | площадка | https://apply.workable.com/learnworlds | 2026-11-30 | нет свежих подходящих | Workable API: 1 открытая вакансия, не инженерная |
+| Wise | площадка | https://jobs.smartrecruiters.com/Wise | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 97 проверенных (4 удалённых), целевых удалённых ролей нет |
+| Wix | площадка | https://jobs.smartrecruiters.com/Wix2 | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 74 вакансии (10 удалённых, в основном продажи и SRE), целевых нет |
+| Canva | площадка | https://jobs.smartrecruiters.com/Canva | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 33 вакансии (5 удалённых), целевых ролей нет |
+| Delivery Hero | площадка | https://jobs.smartrecruiters.com/DeliveryHero | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 95 вакансий (1 удалённая), почти всё офисное |
+| ServiceNow | площадка | https://jobs.smartrecruiters.com/ServiceNow | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 69 вакансий (15 удалённых), целевых ролей нет |
+| CD PROJEKT RED | площадка | https://jobs.smartrecruiters.com/CDPROJEKTRED | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 55 вакансий (14 удалённых), целевых ролей нет |
+| Devoteam | площадка | https://jobs.smartrecruiters.com/Devoteam | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 97 вакансий (3 удалённых), целевых ролей нет |
+| Endava | площадка | https://jobs.smartrecruiters.com/Endava | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 61 вакансия (4 удалённых), целевых ролей нет |
+| Nagarro | площадка | https://jobs.smartrecruiters.com/Nagarro1 | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: удалённые инженерные роли привязаны к странам Латинской Америки |
+| Gameloft | площадка | https://jobs.smartrecruiters.com/Gameloft | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 44 вакансии (2 удалённых), целевых ролей нет |
+| Bosch | площадка | https://jobs.smartrecruiters.com/BoschGroup | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: офисные позиции, удалённых нет |
+| Ubisoft | площадка | https://jobs.smartrecruiters.com/Ubisoft2 | 2026-11-30 | нет свежих подходящих | SmartRecruiters API: 48 офисных позиций, удалённых нет |
 | Remote OK | площадка | https://remoteok.com | 2026-11-20 | мало подходящих | публичный JSON API (условия: ссылка на вакансию и упоминание Remote OK); почти всё «US Only», прошло 2 из 98, не руководящие роли |
 | Working Nomads | площадка | https://www.workingnomads.com | 2026-11-20 | мало подходящих | JSON API на 36 вакансий; прошло 3, те же Lemon.io и Proxify, что на We Work Remotely |
 | JobRocket | площадка | https://jobrocket.ru | 2026-11-20 | не проверен | читается только браузером (вакансии рисуются скриптом, страниц категорий нет — 404), на странице вакансии есть JobPosting; российский рынок; выход по профилю не измерен |

@@ -2,20 +2,20 @@ import express from "express";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
-import type { CollectionStatus, SourceSummary } from "./api.js";
+import type { CollectionStatus, ProfileSaveResult, ProfileState, SourceSummary } from "./api.js";
 import { dataPath, isCollectionRunning } from "./data-files.js";
-import { readLocalConfig, readProfile, setSourceDisabled } from "./local-config.js";
+import { readLocalConfig, readProfile, saveProfile, setSourceDisabled } from "./local-config.js";
 import { readSourceReports } from "./source-reports.js";
 import { activeSourceIds, allSources } from "./sources.js";
-import { isExpiredPost, pruneInactiveSources, readVacancies, setVacancyStatus, type SavedVacancy, type VacancyStatus } from "./store.js";
+import { isExpiredPost, pruneInactiveSources, readVacancies, rerateQueuedVacancies, setVacancyStatus, sortQueue, type SavedVacancy, type VacancyStatus } from "./store.js";
 
 const app = express();
 app.use(express.json());
 
-/** Stored vacancies without queued posts that have aged out since they were collected. */
+/** Stored vacancies without queued posts that have aged out, ordered for the queue. */
 async function visibleVacancies(): Promise<SavedVacancy[]> {
   const { maxAgeDays } = readProfile().profile;
-  return (await readVacancies()).filter((vacancy) => !isExpiredPost(vacancy, maxAgeDays));
+  return sortQueue((await readVacancies()).filter((vacancy) => !isExpiredPost(vacancy, maxAgeDays)));
 }
 
 app.get("/api/vacancies", async (request, response) => {
@@ -59,6 +59,22 @@ app.post("/api/sources/:id/enabled", async (request, response) => {
   // A switched-off source's undecided cards leave the queue now; they return with its next collection.
   if (!enabled) await pruneInactiveSources(activeSourceIds());
   return response.json({ id: request.params.id, enabled });
+});
+
+app.get("/api/profile", (_request, response) => {
+  const state: ProfileState = readProfile();
+  response.json(state);
+});
+
+app.post("/api/profile", async (request, response) => {
+  try {
+    const profile = saveProfile(request.body?.profile);
+    const { kept, dropped } = await rerateQueuedVacancies(profile);
+    const result: ProfileSaveResult = { profile, isExample: false, kept, dropped };
+    return response.json(result);
+  } catch (error: unknown) {
+    return response.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+  }
 });
 
 /** Changes whenever a collection, from any process, writes vacancies or reports. */

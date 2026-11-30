@@ -17,6 +17,7 @@
     "schedule:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/schedule.ps1 install",
     "schedule:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/schedule.ps1 remove",
     "telegram:login": "tsx src/telegram-login.ts",
+    "source:probe": "tsx src/source-probe.ts",
     "mcp:playwright": "playwright-mcp --output-dir .playwright-mcp"
   },
   "dependencies": {

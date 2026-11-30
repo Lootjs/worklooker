@@ -80,9 +80,13 @@ function readJson(path: string): LocalConfig | undefined {
   }
 }
 
+export function localConfigFile(): string {
+  return process.env.WORKLOOKER_CONFIG_PATH ?? localConfigPath;
+}
+
 /** Read on every collection, so edits apply without restarting the server. */
 export function readLocalConfig(): LocalConfig {
-  return readJson(localConfigPath) ?? {};
+  return readJson(localConfigFile()) ?? {};
 }
 
 /**
@@ -93,7 +97,7 @@ export function setSourceDisabled(id: string, disabled: boolean): string[] {
   const config = readLocalConfig();
   const others = (config.disabledSources ?? []).filter((item) => item !== id);
   const disabledSources = disabled ? [...others, id] : others;
-  writeFileSync(localConfigPath, `${JSON.stringify({ ...config, disabledSources }, null, 2)}\n`);
+  writeFileSync(localConfigFile(), `${JSON.stringify({ ...config, disabledSources }, null, 2)}\n`);
   return disabledSources;
 }
 
@@ -123,11 +127,29 @@ function checkProfile(profile: MatchProfile, path: string): MatchProfile {
   return { ...profile, maxAgeDays: profile.maxAgeDays ?? defaultMaxAgeDays };
 }
 
+export function validateProfile(profile: unknown, path = localConfigPath): MatchProfile {
+  if (!profile || typeof profile !== "object") throw new Error(`${path}: profile должен быть объектом`);
+  return checkProfile(profile as MatchProfile, path);
+}
+
+/**
+ * Saves an updated `profile` to `worklooker.local.json`, preserving `disabledSources`
+ * and any other local settings.
+ */
+export function saveProfile(profile: unknown): MatchProfile {
+  const targetPath = localConfigFile();
+  const checked = validateProfile(profile, targetPath);
+  const config = readLocalConfig();
+  writeFileSync(targetPath, `${JSON.stringify({ ...config, profile: checked }, null, 2)}\n`);
+  return checked;
+}
+
 /** The local profile, or the example one while the user has not made their own. */
 export function readProfile(): { profile: MatchProfile; isExample: boolean } {
+  const targetPath = localConfigFile();
   const local = readLocalConfig().profile;
-  if (local) return { profile: checkProfile(local, localConfigPath), isExample: false };
+  if (local) return { profile: validateProfile(local, targetPath), isExample: false };
   const example = readJson(exampleConfigPath)?.profile;
   if (!example) throw new Error(`Нет профиля: создайте ${localConfigPath} по образцу ${exampleConfigPath}`);
-  return { profile: checkProfile(example, exampleConfigPath), isExample: true };
+  return { profile: validateProfile(example, exampleConfigPath), isExample: true };
 }

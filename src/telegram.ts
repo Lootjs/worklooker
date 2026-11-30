@@ -1,11 +1,18 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
+import { dataPath } from "./data-files.js";
 import { sourcePublished } from "./dates.js";
+import { extractCompanyFromText } from "./scrape.js";
 import { wantApplyBotSource } from "./sources.js";
-import type { Vacancy } from "./types.js";
+import { compareQueueOrder } from "./store.js";
+import type { RatedVacancy, Vacancy } from "./types.js";
 
-const sessionPath = "data/telegram.session";
+const sessionPath = dataPath("telegram.session");
+/** Minimum score for Saved Messages notifications: "good" (9+) and "strong" (12+), not "review". */
+export const minTelegramNotifyScore = 9;
+const maxTelegramMessageLength = 3_800;
 let localEnvironmentLoaded = false;
 
 interface TelegramCredentials {
@@ -69,11 +76,14 @@ export async function scrapeWantApplyBot(): Promise<Vacancy[]> {
     for await (const message of client.iterMessages("wantapply_bot", { limit: 100 })) {
       const text = message.message?.trim();
       if (!text) continue;
+      const title = messageTitle(text);
+      const company = extractCompanyFromText(title, text);
       const url = message.buttons?.flat().map((button) => button.url).find((candidate): candidate is string => Boolean(candidate)) ?? wantApplyBotSource.url;
       vacancies.push({
         source: wantApplyBotSource.id,
         sourceName: wantApplyBotSource.name,
-        title: messageTitle(text),
+        title,
+        ...(company ? { company } : {}),
         url,
         snippet: text.slice(0, 1_500),
         remoteByDefault: false,
@@ -83,6 +93,67 @@ export async function scrapeWantApplyBot(): Promise<Vacancy[]> {
       });
     }
     return vacancies;
+  } finally {
+    await client.disconnect();
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function formatDigestEntry(vacancy: RatedVacancy): string {
+  const fit = vacancy.score >= 12 ? "Сильное соответствие" : "Хорошее соответствие";
+  const heading = vacancy.company ? `${vacancy.title} — ${vacancy.company}` : vacancy.title;
+  const meta = [fit, vacancy.sourceName, ...vacancy.reasons].join(" · ");
+  return `<b>${escapeHtml(heading)}</b>\n${escapeHtml(meta)}\n${escapeHtml(vacancy.url)}`;
+}
+
+/**
+ * Formats newly added vacancies with `score >= 9` into HTML chunks under
+ * Telegram's 4096-character limit, ordered with strong matches first.
+ */
+export function formatTelegramDigest(vacancies: RatedVacancy[]): string[] {
+  const notable = vacancies
+    .filter((vacancy) => vacancy.score >= minTelegramNotifyScore)
+    .sort((a, b) => compareQueueOrder(a, b));
+  if (!notable.length) return [];
+
+  const header = `<b>Worklooker · новые вакансии (${notable.length})</b>`;
+  const chunks: string[] = [];
+  let current = header;
+  for (const vacancy of notable) {
+    const entry = formatDigestEntry(vacancy);
+    const candidate = `${current}\n\n${entry}`;
+    if (candidate.length > maxTelegramMessageLength && current !== header) {
+      chunks.push(current);
+      current = entry;
+    } else {
+      current = candidate;
+    }
+  }
+  chunks.push(current);
+  return chunks;
+}
+
+/**
+ * Posts newly found "strong" and "good" vacancies to the user's own Saved
+ * Messages (`me`). Quietly returns `0` when Telegram is not configured locally.
+ */
+export async function notifyTelegramSavedMessages(vacancies: RatedVacancy[]): Promise<number> {
+  const chunks = formatTelegramDigest(vacancies);
+  if (!chunks.length) return 0;
+  const credentials = await credentialsFromEnvironment();
+  const savedSession = await readSession();
+  if (!credentials || !savedSession) return 0;
+
+  const client = new TelegramClient(new StringSession(savedSession), credentials.apiId, credentials.apiHash, { connectionRetries: 3 });
+  try {
+    await client.connect();
+    for (const message of chunks) {
+      await client.sendMessage("me", { message, parseMode: "html", linkPreview: false });
+    }
+    return vacancies.filter((vacancy) => vacancy.score >= minTelegramNotifyScore).length;
   } finally {
     await client.disconnect();
   }
@@ -102,9 +173,9 @@ export async function loginTelegram(): Promise<void> {
       phoneCode: () => terminal.question("Код из Telegram: "),
       onError: (error) => { console.error(error.message); },
     });
-    await mkdir("data", { recursive: true });
+    await mkdir(dirname(sessionPath), { recursive: true });
     await writeFile(sessionPath, client.session.save(), { mode: 0o600 });
-    console.log("Telegram-сессия сохранена локально в data/telegram.session.");
+    console.log(`Telegram-сессия сохранена локально в ${sessionPath}.`);
   } finally {
     terminal.close();
     await client.disconnect();

@@ -3,9 +3,10 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { CollectionStatus, SavedVacancy as Vacancy, VacancyStatus as Status } from "../../src/api";
 import { ageLabel, formatAgo, formatDateTime, likedLabel } from "./format";
 import RadarIcon from "./RadarIcon.vue";
+import ProfileView from "./ProfileView.vue";
 import SourcesView from "./SourcesView.vue";
 
-type View = "new" | "liked" | "sources";
+type View = "new" | "liked" | "sources" | "profile";
 
 /** Lines a folded description shows; style.css uses the same number. */
 const foldedLines = 6;
@@ -70,24 +71,51 @@ function runNoticeAction(): void {
 const touchStart = ref<number>();
 const expanded = ref(false);
 
-const visible = computed(() => vacancies.value.filter((vacancy) => vacancy.status === view.value));
-const current = computed(() => visible.value[0]);
-// Each card in the queue starts folded. Tied to the card itself, not to server
-// replies: a rejection is sent only when its undo window closes, by which time
-// the next card may already be open for reading.
-watch(() => current.value?.id, () => { expanded.value = false; });
-const queueCount = computed(() => vacancies.value.filter((vacancy) => vacancy.status === "new").length);
-const likedCount = computed(() => vacancies.value.filter((vacancy) => vacancy.status === "liked").length);
-
 type FitTone = "strong" | "good" | "review";
 function fitTone(score: number): FitTone {
   if (score >= 12) return "strong";
   if (score >= 9) return "good";
   return "review";
 }
+function fitRank(score: number): number {
+  if (score >= 12) return 2;
+  if (score >= 9) return 1;
+  return 0;
+}
 function fitLabel(score: number): string {
   return { strong: "сильное соответствие", good: "хорошее соответствие", review: "на просмотр" }[fitTone(score)];
 }
+
+/** Queue order: fit tier first (strong → good → review), then newest publication date. */
+function compareQueue(a: Vacancy, b: Vacancy): number {
+  const tierDiff = fitRank(b.score) - fitRank(a.score);
+  if (tierDiff) return tierDiff;
+  const dateDiff = (b.publishedAt ?? b.fetchedAt).localeCompare(a.publishedAt ?? a.fetchedAt);
+  if (dateDiff) return dateDiff;
+  return b.score - a.score || a.title.localeCompare(b.title);
+}
+
+/**
+ * Keeps the currently open card at index 0 across background refreshes until
+ * the user decides on it or leaves the queue tab, so a stronger match arriving
+ * mid-read never swaps out from under the cursor.
+ */
+const pinnedQueueId = ref<string>();
+const queuedCards = computed(() => {
+  const ordered = vacancies.value.filter((vacancy) => vacancy.status === "new").sort(compareQueue);
+  const pinned = pinnedQueueId.value ? ordered.findIndex((vacancy) => vacancy.id === pinnedQueueId.value) : -1;
+  return pinned > 0 ? [ordered[pinned], ...ordered.slice(0, pinned), ...ordered.slice(pinned + 1)] : ordered;
+});
+const current = computed(() => queuedCards.value[0]);
+// Each card in the queue starts folded. Tied to the card itself, not to server
+// replies: a rejection is sent only when its undo window closes, by which time
+// the next card may already be open for reading.
+watch(() => current.value?.id, (id) => {
+  if (view.value === "new") pinnedQueueId.value = id;
+  expanded.value = false;
+});
+const queueCount = computed(() => queuedCards.value.length);
+const likedCount = computed(() => vacancies.value.filter((vacancy) => vacancy.status === "liked").length);
 
 // Liked jobs read as a scrolling feed, freshest like first: the card nearest
 // the middle is in focus, the others are blurred and drift away from it.
@@ -210,12 +238,16 @@ function onLikedCardClick(event: MouseEvent, index: number): void {
   focusLiked(index);
 }
 
-const viewTitles: Record<View, string> = { new: "Очередь", liked: "Лайкнутые", sources: "Источники" };
+const viewTitles: Record<View, string> = { new: "Очередь", liked: "Лайкнутые", sources: "Источники", profile: "Профиль" };
 watch(view, (next) => { document.title = `${viewTitles[next]} | WorkLooker`; }, { immediate: true });
 
 watch(view, async (next) => {
   expanded.value = false;
-  if (next === "sources") return;
+  if (next === "new") {
+    pinnedQueueId.value = current.value?.id;
+    return;
+  }
+  pinnedQueueId.value = undefined;
   if (next !== "liked") return;
   focusIndex.value = 0;
   await nextTick();
@@ -266,6 +298,7 @@ function undoReject(): void {
   if (!pending) return;
   window.clearTimeout(pending.timer);
   pendingReject.value = undefined;
+  if (pending.previous === "new") pinnedQueueId.value = pending.vacancy.id;
   vacancies.value = withLocalStatus(vacancies.value, pending.vacancy.id, pending.previous);
 }
 
@@ -330,8 +363,12 @@ function openInBackground(url: string): void {
 
 /** Bumped after each collection, so the sources view reloads its reports. */
 const collectedVersion = ref(0);
-function onSourcesNotice({ text, tone = "info", retry }: { text: string; tone?: "info" | "error"; retry?: () => void }): void {
+function onChildNotice({ text, tone = "info", retry }: { text: string; tone?: "info" | "warning" | "error"; retry?: () => void }): void {
   say(text, tone, retry ? { label: "Повторить", run: retry } : undefined);
+}
+function onProfileSaved(): void {
+  pinnedQueueId.value = undefined;
+  scheduleRefresh();
 }
 
 /**
@@ -376,8 +413,8 @@ function onKey(event: KeyboardEvent): void {
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
   // Browser shortcuts (Alt+← is Back, Ctrl+L is the address bar) must never decide a vacancy.
   if (event.altKey || event.ctrlKey || event.metaKey) return;
-  // The sources view has no card to decide on.
-  if (view.value === "sources") return;
+  // The sources and profile views have no card to decide on.
+  if (view.value === "sources" || view.value === "profile") return;
   const key = event.key.toLowerCase();
   if (view.value === "liked") {
     if (key === "escape") { removeMenuId.value = undefined; return; }
@@ -432,6 +469,7 @@ onUnmounted(() => {
         <button :class="{ active: view === 'new' }" :aria-pressed="view === 'new'" @click="view = 'new'">Очередь <span>{{ queueCount }}</span></button>
         <button :class="{ active: view === 'liked' }" :aria-pressed="view === 'liked'" @click="view = 'liked'">Лайкнутые <span>{{ likedCount }}</span></button>
         <button :class="{ active: view === 'sources' }" :aria-pressed="view === 'sources'" @click="view = 'sources'">Источники</button>
+        <button :class="{ active: view === 'profile' }" :aria-pressed="view === 'profile'" @click="view = 'profile'">Профиль</button>
       </nav>
       <!-- Collection is automatic: the bar only says when it last ran, or that it is running. -->
       <p class="collect-status" :title="collectTitle"><RadarIcon :sweeping="collecting" /><span v-if="!collecting" class="visually-hidden">Последний сбор: </span><span>{{ collectLabel }}</span></p>
@@ -458,7 +496,7 @@ onUnmounted(() => {
         <!-- The visual card: blur and drift happen here, never on the snapped box. -->
         <div class="liked-card-body">
           <header class="vacancy-meta">
-            <span class="meta-line"><span class="source">{{ vacancy.sourceName }}</span><span v-if="likedLabel(vacancy)" class="age">{{ likedLabel(vacancy) }}</span></span>
+            <span class="meta-line"><span class="source">{{ vacancy.sourceName }}</span><span v-if="likedLabel(vacancy)" class="age">{{ likedLabel(vacancy) }}</span><span v-if="vacancy.closedAt" class="closed-mark" :title="`Не найдена при сборе ${formatDateTime(vacancy.closedAt)}`">· снята у источника</span></span>
             <span class="fit" :data-tone="fitTone(vacancy.score)">{{ fitLabel(vacancy.score) }}</span>
           </header>
           <p v-if="vacancy.author" class="author">Разместил: {{ vacancy.author }}</p>
@@ -474,6 +512,7 @@ onUnmounted(() => {
               <div><dt>Источник</dt><dd>{{ vacancy.sourceName }}</dd></div>
               <div v-if="vacancy.publishedAt"><dt>{{ vacancy.publishedAtSource === 'source' ? 'Опубликована' : 'Найдена' }}</dt><dd>{{ formatDateTime(vacancy.publishedAt) }}</dd></div>
               <div><dt>Последний сбор</dt><dd>{{ formatDateTime(vacancy.fetchedAt) }}</dd></div>
+              <div v-if="vacancy.closedAt"><dt>У источника</dt><dd>Снята с публикации ({{ formatDateTime(vacancy.closedAt) }})</dd></div>
               <div><dt>Ссылка</dt><dd><a class="detail-link" :href="vacancy.url" target="_blank" rel="noreferrer" :tabindex="index === focusIndex ? 0 : -1">{{ vacancy.url }}</a></dd></div>
             </dl>
           </div></div>
@@ -498,7 +537,8 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <SourcesView v-else-if="view === 'sources'" :collected-version="collectedVersion" :now="now" @notice="onSourcesNotice" />
+    <SourcesView v-else-if="view === 'sources'" :collected-version="collectedVersion" :now="now" @notice="onChildNotice" />
+    <ProfileView v-else-if="view === 'profile'" :vacancies="vacancies" @notice="onChildNotice" @saved="onProfileSaved" />
 
     <section v-else class="feed" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
       <div v-if="loading" class="state">Загружаем вашу очередь…</div>

@@ -1,22 +1,27 @@
 import { chromium, type Browser } from "playwright";
 import { scrapeAshby } from "./ashby.js";
 import { isStale } from "./dates.js";
+import { collectGetmatch } from "./getmatch.js";
 import { scrapeGreenhouse } from "./greenhouse.js";
 import { readProfile } from "./local-config.js";
 import { createRater, createTitleCheck } from "./match.js";
 import { scrapeHh } from "./hh.js";
 import { scrapeHimalayas } from "./himalayas.js";
+import { scrapeLever } from "./lever.js";
 import { scrapePeopleForce } from "./peopleforce.js";
+import { scrapePinpoint } from "./pinpoint.js";
 import { scrapeRss } from "./rss.js";
 import { scrapeSource, withDetailDescriptions } from "./scrape.js";
+import { collectSmartRecruiters } from "./smartrecruiters.js";
 import { planCollection } from "./collection-plan.js";
-import { SourceTally, readSourceReports, saveSourceReport } from "./source-reports.js";
+import { SourceTally, readSourceReports, saveSourceReport, type SourceReport } from "./source-reports.js";
 import { activeSourceIds, enabledSources, isSourceEnabled, wantApplyBotSource } from "./sources.js";
 import { mergeSourceVacancies, pruneInactiveSources } from "./store.js";
 import { collectJsonLd } from "./structured-data.js";
-import { scrapeWantApplyBot, wantApplyBotIsReady } from "./telegram.js";
+import { notifyTelegramSavedMessages, scrapeWantApplyBot, wantApplyBotIsReady } from "./telegram.js";
 import { scrapeTildaFeed } from "./tilda.js";
 import { scrapeTribe } from "./tribe.js";
+import { collectWorkable } from "./workable.js";
 import type { RatedVacancy, Source, Vacancy } from "./types.js";
 
 /** A source that could not be collected, and why. */
@@ -46,6 +51,7 @@ interface CollectorTools {
   titleCheck: (title: string) => boolean;
   roles: string[];
   field: string[];
+  noteListed: (vacancies: Vacancy[]) => void;
 }
 /** Reads one source and rates what it finds; returns the vacancies that passed. */
 type Collector = (source: Source, rate: Rate, tools: CollectorTools) => Promise<RatedVacancy[]>;
@@ -60,10 +66,15 @@ const collectors: Record<NonNullable<Source["format"]> | "browser", Collector> =
   peopleforce: readThenRate(scrapePeopleForce),
   greenhouse: readThenRate(scrapeGreenhouse),
   ashby: readThenRate(scrapeAshby),
+  pinpoint: readThenRate(scrapePinpoint),
+  lever: readThenRate(scrapeLever),
+  workable: (source, rate, { titleCheck, noteListed }) => collectWorkable(source, rate, titleCheck, noteListed),
+  smartrecruiters: (source, rate, { titleCheck, noteListed }) => collectSmartRecruiters(source, rate, titleCheck, noteListed),
+  getmatch: (source, rate, { titleCheck }) => collectGetmatch(source, rate, titleCheck),
   himalayas: async (source, rate, { roles }) => rate(await scrapeHimalayas(source, roles)),
   hh: async (source, rate, { roles, field }) => rate(await scrapeHh(source, roles, field)),
   // Decides itself which vacancy pages to read before rating.
-  "json-ld": (source, rate, { titleCheck }) => collectJsonLd(source, rate, titleCheck),
+  "json-ld": (source, rate, { titleCheck, noteListed }) => collectJsonLd(source, rate, titleCheck, noteListed),
   browser: async (source, rate, tools) => {
     const browser = await tools.browser();
     const matched = rate(await scrapeSource(source, browser));
@@ -78,7 +89,7 @@ const collectors: Record<NonNullable<Source["format"]> | "browser", Collector> =
  * means no openings. A page or channel that shows nothing is more likely a
  * captcha, a login wall or a changed layout.
  */
-const trustedEmptyFormats = new Set<Source["format"]>(["rss", "tribe", "tilda-feed", "peopleforce", "greenhouse", "ashby", "himalayas", "hh"]);
+const trustedEmptyFormats = new Set<Source["format"]>(["rss", "tribe", "tilda-feed", "peopleforce", "greenhouse", "ashby", "pinpoint", "lever", "workable", "smartrecruiters", "getmatch", "himalayas", "hh"]);
 
 /** Sources read several pages each, so cap how many run at once. */
 const concurrency = 6;
@@ -101,11 +112,40 @@ export interface CollectionOptions {
 }
 
 /**
- * Collects public sources, and the private bot only after local Telegram
- * setup. Fresh sources are skipped (see `planCollection`). Each source is
- * saved as soon as it finishes, so its vacancies can be reviewed while slower
- * sources are still running. Callers hold the collection lock.
+ * Reads and rates a single candidate source against the active profile without
+ * touching stored vacancies or reports. Used by `pnpm source:probe`.
  */
+export async function probeSingleSource(source: Source): Promise<{ matched: RatedVacancy[]; report: SourceReport }> {
+  const { profile } = readProfile();
+  const rateVacancy = createRater(profile);
+  const titleCheck = createTitleCheck(profile);
+  let launched: Promise<Browser> | undefined;
+  const browser = () => launched ??= chromium.launch({ headless: true });
+  const tally = new SourceTally();
+  const noteListed = () => {};
+  const rate: Rate = (found) => found.flatMap((vacancy) => {
+    if (source.keepsClosedPosts && isStale(vacancy.publishedAt, profile.maxAgeDays)) {
+      tally.record(vacancy, { dropped: "stale" });
+      return [];
+    }
+    const verdict = rateVacancy(vacancy);
+    tally.record(vacancy, verdict);
+    return "vacancy" in verdict ? [verdict.vacancy] : [];
+  });
+  try {
+    const collect = collectors[source.format ?? "browser"];
+    const matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles, field: profile.field, noteListed });
+    if (!tally.found && !trustedEmptyFormats.has(source.format)) {
+      throw new Error("источник не отдал ни одной вакансии: возможно, капча, вход или изменилась вёрстка");
+    }
+    matched.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+    return { matched, report: tally.report(source.id, matched.length) };
+  } catch (reason) {
+    return { matched: [], report: tally.report(source.id, 0, errorMessage(reason)) };
+  } finally {
+    if (launched) await launched.then((started) => started.close(), () => undefined);
+  }
+}
 export async function collectVacancies(onEvent: (event: CollectionEvent) => void = () => {}, { batch }: CollectionOptions = {}): Promise<CollectionResult> {
   // Read per run, so profile edits apply without restarting the server.
   const { profile, isExample } = readProfile();
@@ -125,6 +165,7 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
 
     const errors: CollectionError[] = [];
     const vacancies: RatedVacancy[] = [];
+    const newlyAdded: RatedVacancy[] = [];
     let done = 0;
     let added = 0;
     await runWithLimit(tasks.map(({ source, collect }) => async () => {
@@ -133,22 +174,31 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
       let sourceAdded = 0;
       // Every verdict is counted, so the sources view can explain what was filtered out.
       const tally = new SourceTally();
-      const rate: Rate = (found) => found.flatMap((vacancy) => {
-        if (source.keepsClosedPosts && isStale(vacancy.publishedAt, profile.maxAgeDays)) {
-          tally.record(vacancy, { dropped: "stale" });
-          return [];
-        }
-        const verdict = rateVacancy(vacancy);
-        tally.record(vacancy, verdict);
-        return "vacancy" in verdict ? [verdict.vacancy] : [];
-      });
+      const openUrls = new Set<string>();
+      const noteListed = (listed: Vacancy[]) => {
+        for (const item of listed) openUrls.add(item.url);
+      };
+      const rate: Rate = (found) => {
+        noteListed(found);
+        return found.flatMap((vacancy) => {
+          if (source.keepsClosedPosts && isStale(vacancy.publishedAt, profile.maxAgeDays)) {
+            tally.record(vacancy, { dropped: "stale" });
+            return [];
+          }
+          const verdict = rateVacancy(vacancy);
+          tally.record(vacancy, verdict);
+          return "vacancy" in verdict ? [verdict.vacancy] : [];
+        });
+      };
       try {
-        matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles, field: profile.field });
+        matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles, field: profile.field, noteListed });
         // Merging an empty list would clear the source's queue; keep it and say why instead.
         if (!tally.found && source !== wantApplyBotSource && !trustedEmptyFormats.has(source.format)) {
           throw new Error("источник не отдал ни одной вакансии: возможно, капча, вход или изменилась вёрстка");
         }
-        sourceAdded = (await mergeSourceVacancies(source.id, matched)).added;
+        const merged = await mergeSourceVacancies(source.id, matched, source.tracksOpenings ? { openUrls } : {});
+        sourceAdded = merged.added;
+        newlyAdded.push(...merged.addedVacancies);
       } catch (reason) {
         matched = [];
         error = errorMessage(reason);
@@ -164,6 +214,7 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
 
     // Undecided cards of removed or switched-off sources leave the queue.
     await pruneInactiveSources(activeSourceIds());
+    await notifyTelegramSavedMessages(newlyAdded).catch((reason) => console.warn(`Уведомление в Telegram не отправлено: ${errorMessage(reason)}`));
     vacancies.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
     onEvent({ type: "done", matched: vacancies.length, added, errors });
     return { vacancies, errors };

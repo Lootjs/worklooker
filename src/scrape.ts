@@ -1,7 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { sourcePublished } from "./dates.js";
 import { isTelegramChannel } from "./sources.js";
-import { digestPattern, phrasePattern, tidyLines } from "./text.js";
+import { digestPattern, phrasePattern, tidyLines, wordEnd, wordStart } from "./text.js";
 import type { Source, Vacancy } from "./types.js";
 import { isVacancyUrl, maxSnippetLength, sourceVacancy } from "./vacancy.js";
 
@@ -33,8 +33,39 @@ function absoluteUrl(href: string, baseUrl: string): string | undefined {
   }
 }
 
-/** Splits a free-text post into title, author and description. */
-export function formatVacancyText(text: string, sourceName: string): Pick<Vacancy, "title" | "author" | "snippet"> {
+const labelledCompany = new RegExp(`${wordStart}(?:компани[яи]|работодател[ья]|company|employer)\\s*:\\s*([^\\n;|•·🎯🏠📍💎🚀💸✅━]{2,60})`, "iu");
+const buildingEmojiCompany = /🏢\s*(?:(?:компани[яи]|company)\s*:\s*)?([^\n;|•·🎯🏠📍💎🚀💸✅━]{2,60})/iu;
+const inCompanyInTitle = new RegExp(`${wordStart}(?:в|at)\\s+([^\\n;|•·🎯🏠📍💎🚀💸✅—–:]{2,50}?)(?:\\s*(?:$|[—–:;]|https?:|[🎯🏠📍💎🚀💸✅]))`, "iu");
+const slashCompanyInTitle = /\/\s*([\p{L}\p{N}][\p{L}\p{N}.&' -]{1,35}?)\s*(?:[✅🔥⚡️🌍🌎🌏]+\s*)?$/u;
+const notCompanyPhrase = new RegExp(`${wordStart}(?:рф|росси[а-яё]*|сша|европ[а-яё]*|снг|казахстан[а-яё]*|москв[а-яё]*|петербург[а-яё]*|спб|команд[а-яё]*|отдел[а-яё]*|штат[а-яё]*|продукт[а-яё]*|проект[а-яё]*|стартап[а-яё]*|компани[а-яё]*|крупн[а-яё]*|международн[а-яё]*|сфер[а-яё]*|област[а-яё]*|направлени[а-яё]*|разработк[а-яё]*|удал[её]н[а-яё]*|офис[а-яё]*|гибрид[а-яё]*|fintech|gamedev|edtech|crypto|web3|ai|it|b2b|b2c|saas|team|product|startup|company|remote|hybrid|office|worldwide|europe)${wordEnd}`, "iu");
+const roleOrTechInCompany = new RegExp(`${wordStart}(?:developer|engineer|engineering|manager|lead|leader|director|architect|cto|ceo|head|senior|staff|middle|junior|full[\\s-]*stack|front[\\s-]*end|back[\\s-]*end|devops|qa|react|vue|angular|node|typescript|javascript|python|java|golang|разработчик[а-яё]*|руководител[а-яё]*|тимлид[а-яё]*|техлид[а-яё]*|архитектор[а-яё]*|инженер[а-яё]*|директор[а-яё]*|сеньор[а-яё]*)${wordEnd}`, "iu");
+
+function cleanCandidateCompany(raw: string | undefined, strict = false): string | undefined {
+  const cleaned = raw?.replace(/^[\s"«„']+|[.,!?\s"»“']+$/g, "").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 50) return undefined;
+  if (/https?:\/\//i.test(cleaned)) return undefined;
+  if (strict && (notCompanyPhrase.test(cleaned) || roleOrTechInCompany.test(cleaned))) return undefined;
+  return cleaned;
+}
+
+/**
+ * Extracts an explicitly written company name from a free-text vacancy post
+ * (`🏢 OperAI`, `Компания: dTelecom`, `Tech Lead в Kleos`, `CTO / Karta.io ✅`).
+ */
+export function extractCompanyFromText(title: string, text = ""): string | undefined {
+  const combined = `${title}\n${text}`;
+  const explicit = cleanCandidateCompany(combined.match(labelledCompany)?.[1] ?? combined.match(buildingEmojiCompany)?.[1]);
+  if (explicit && !notCompanyPhrase.test(explicit)) return explicit;
+
+  const flatTitle = title.replace(/\s+/g, " ").trim();
+  const afterIn = cleanCandidateCompany(flatTitle.match(inCompanyInTitle)?.[1], true);
+  if (afterIn) return afterIn;
+
+  return cleanCandidateCompany(flatTitle.match(slashCompanyInTitle)?.[1], true);
+}
+
+/** Splits a free-text post into title, author, company and description. */
+export function formatVacancyText(text: string, sourceName: string): Pick<Vacancy, "title" | "author" | "company" | "snippet"> {
   const body = tidyLines(text)
     .replace(/^\d{1,2}:\d{2}\s+/, "")
     .replace(new RegExp(String.raw`^${phrasePattern(sourceName).source}\s+`, "i"), "")
@@ -48,12 +79,18 @@ export function formatVacancyText(text: string, sourceName: string): Pick<Vacanc
   const author = authorOf(raw);
   const titleStart = author ? raw.slice(author.length).trim() : raw;
   const boundary = titleStart.search(titleBoundary);
-  const title = titleStart.slice(0, boundary > 20 ? boundary : 120).trim();
+  const title = (titleStart.slice(0, boundary > 20 ? boundary : 120).trim()) || raw.slice(0, 120);
   // Only the opening copy goes: the title may come up again in the text.
   const snippet = tidyLines(body
     .replace(title ? phrasePattern(title) : /$^/, "")
     .replace(author ? phrasePattern(author) : /$^/, ""));
-  return { title: title || raw.slice(0, 120), ...(author ? { author } : {}), snippet: snippet.slice(0, 1_200) };
+  const company = extractCompanyFromText(title, body);
+  return {
+    title,
+    ...(author ? { author } : {}),
+    ...(company ? { company } : {}),
+    snippet: snippet.slice(0, 1_200),
+  };
 }
 
 /**
@@ -88,13 +125,14 @@ function uniqueByUrl(candidates: LinkCandidate[], source: Source): Vacancy[] {
     if (pathname === new URL(source.url).pathname) return [];
     // Structured cards already name the title; only free text needs guessing.
     const formatted = title
-      ? { title: title.replace(/\s+/g, " ").trim(), snippet: cardDetails(text, [title, company]) }
+      ? { title: title.replace(/\s+/g, " ").trim(), company: company ?? extractCompanyFromText(title), snippet: cardDetails(text, [title, company]) }
       : formatVacancyText(text, source.name);
+    const resolvedCompany = company?.trim() || formatted.company?.trim();
     seen.add(url);
     return [sourceVacancy(source, {
       title: formatted.title,
       ...("author" in formatted && formatted.author ? { author: formatted.author } : {}),
-      ...(company?.trim() ? { company: company.trim() } : {}),
+      ...(resolvedCompany ? { company: resolvedCompany } : {}),
       url,
       snippet: formatted.snippet,
       ...sourcePublished(date),
@@ -155,15 +193,22 @@ async function scrapeListing(page: Page, source: Source, url: string): Promise<L
   const candidates = await page.locator("a[href]").evaluateAll((anchors) =>
     anchors.map((anchor) => {
       const element = anchor as HTMLAnchorElement;
-      const card = element.closest("article, li, [role=listitem]") ?? element.parentElement;
+      const card = element.closest('article, li, [role="listitem"], [class*="card"]') ?? element.parentElement;
+      const companyNode = card?.querySelector('a[href*="/compan"], [class*="company"]') as HTMLElement | null;
       return {
         href: element.href,
         text: ((element as HTMLElement).innerText || element.textContent || "").trim(),
         cardText: ((card as HTMLElement | null)?.innerText || "").trim(),
+        company: companyNode && companyNode !== element ? companyNode.innerText.trim() : undefined,
       };
     }),
   );
-  return candidates.map(({ href, text, cardText }) => ({ href, text: `${text}\n${cardText}` }));
+  return candidates.map(({ href, text, cardText, company }) => ({
+    href,
+    ...(text ? { title: text } : {}),
+    ...(company ? { company } : {}),
+    text: cardText && cardText !== text ? `${text}\n${cardText}` : text,
+  }));
 }
 
 /**
