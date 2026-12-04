@@ -46,10 +46,24 @@ function isRemote(item: string): boolean | undefined {
   return status ? status === "fully" || status === "temporary" : undefined;
 }
 
-/** "Company: Role" titles, as We Work Remotely writes them, split in two. */
-export function splitCompany(title: string): { title: string; company?: string } {
-  const match = title.match(/^([^:]{2,80}):\s+(.+)$/);
-  return match ? { company: match[1].trim(), title: match[2].trim() } : { title };
+/**
+ * A title that also names the employer, split into role and company; `details`
+ * is what DOU appends after the company (cities, salary, "віддалено").
+ * Titles in another shape stay whole.
+ */
+export function splitCompany(title: string, shape: NonNullable<Source["companyInTitle"]> = "company: role"): { title: string; company?: string; details?: string } {
+  if (shape === "company: role") {
+    const match = title.match(/^([^:]{2,80}):\s+(.+)$/);
+    return match ? { company: match[1].trim(), title: match[2].trim() } : { title };
+  }
+  if (shape === "role at company") {
+    // Greedy: "Head of Growth at Scale at Acme" keeps the last " at ".
+    const match = title.match(/^(.+)\s+at\s+(.+)$/);
+    return match ? { title: match[1].trim(), company: match[2].trim() } : { title };
+  }
+  const match = title.match(/^(.+)\s+в\s+([^,]+?)(?:,\s*(.+))?$/u);
+  if (!match) return { title };
+  return { title: match[1].trim(), company: match[2].trim(), ...(match[3] ? { details: match[3].trim() } : {}) };
 }
 
 export async function scrapeRss(source: Source): Promise<Vacancy[]> {
@@ -63,10 +77,12 @@ export async function scrapeRss(source: Source): Promise<Vacancy[]> {
       // Feeds of one source overlap: a vacancy may sit in several categories.
       if (!rawTitle || !link || seen.has(link)) continue;
       const url = new URL(link, feedUrl);
+      // DOU tags every link with utm_source=jobsrss.
+      for (const key of [...url.searchParams.keys()]) if (key.startsWith("utm_")) url.searchParams.delete(key);
       if (!isVacancyUrl(source, url)) continue;
       seen.add(link);
-      const { title, company } = source.companyInTitle ? splitCompany(rawTitle) : { title: rawTitle, company: undefined };
-      const snippet = [conditions(item), htmlToText(tagText(item, "description") ?? "")].filter(Boolean).join("\n\n");
+      const { title, company, details } = source.companyInTitle ? splitCompany(rawTitle, source.companyInTitle) : { title: rawTitle };
+      const snippet = [conditions(item), details, htmlToText(tagText(item, "description") ?? "")].filter(Boolean).join("\n\n");
       vacancies.push(sourceVacancy(source, {
         title,
         ...(company ? { company } : {}),

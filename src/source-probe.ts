@@ -77,12 +77,14 @@ function detectDirectUrl(url: URL): DetectedCandidate | undefined {
     const handle = segments[0] === "s" ? segments[1] : segments[0];
     if (!handle) return undefined;
     const id = slugToId(handle);
+    const canonicalUrl = `https://t.me/s/${handle}`;
+    const source = allSources.find((item) => normalizeUrlKey(item.url) === normalizeUrlKey(canonicalUrl));
     return {
       name: `@${handle}`,
       kind: "канал",
-      canonicalUrl: `https://t.me/s/${handle}`,
+      canonicalUrl,
       engine: "Telegram web preview",
-      source: telegramSource(id, `@${handle}`, handle),
+      source: source ?? telegramSource(id, `@${handle}`, handle),
       codeSnippet: `telegramSource("${id}", "${handle}", "${handle}"),`,
     };
   }
@@ -381,7 +383,7 @@ async function main(): Promise<void> {
     if (dropSummary) console.log(`Отсев: ${dropSummary}`);
   }
   console.log(`Вердикт: ${verdict}`);
-  console.log(`Шаблон для src/sources.ts:\n  ${detected.codeSnippet}`);
+  if (!isAlreadyConfigured(detected)) console.log(`Шаблон для src/sources.ts:\n  ${detected.codeSnippet}`);
 
   const existingDoc = await readFile(candidatesPath, "utf8");
   const nextDoc = upsertCandidateRow(existingDoc, {

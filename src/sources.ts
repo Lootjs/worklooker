@@ -2,6 +2,7 @@ import { readLocalConfig } from "./local-config.js";
 import { ashbyBoardUrl } from "./ashby.js";
 import { greenhouseBoardUrl } from "./greenhouse.js";
 import { leverBoardUrl } from "./lever.js";
+import { noFluffJobsSearch } from "./nofluffjobs.js";
 import { pinpointBoardUrl } from "./pinpoint.js";
 import { smartRecruitersBoardUrl } from "./smartrecruiters.js";
 import { tildaFeedUrl } from "./tilda.js";
@@ -304,6 +305,8 @@ export const sources: Source[] = [
   ashbySource("elevenlabs", "ElevenLabs", "elevenlabs"),
   ashbySource("railway", "Railway", "railway"),
   ashbySource("deepnote", "Deepnote", "deepnote"),
+  // preply.com/en/careers lists the openings of this board.
+  ashbySource("preply", "Preply", "preply"),
   leverSource("spotify", "Spotify", "spotify"),
   // Curated from the supplied catalogue: broad enough for leadership roles,
   // while the profile matcher still rejects non-remote and junior posts.
@@ -315,6 +318,12 @@ export const sources: Source[] = [
   telegramSource("digital-club-jobs", "Digital Club Jobs", "digitalclubjobs"),
   telegramSource("zarubezhom-jobs", "Работа за рубежом", "zarubezhom_jobs"),
   telegramSource("geekjobs", "GeekJobs", "geekjobs"),
+  telegramSource("devkz-jobs", "DevKZ Jobs", "devkz_jobs"),
+  {
+    ...telegramSource("javascript-jobs-feed", "JavaScript Jobs", "javascript_jobs_feed"),
+    telegramVacancyLinks: true,
+    vacancyPathPatterns: [/^\/javascript_jobs\/\d+$/],
+  },
   {
     // One feed per category; regions such as "Anywhere in the World" come with each item.
     id: "weworkremotely",
@@ -322,9 +331,70 @@ export const sources: Source[] = [
     url: "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss",
     extraUrls: ["remote-front-end-programming-jobs", "remote-management-and-finance-jobs"].map((category) => `https://weworkremotely.com/categories/${category}.rss`),
     format: "rss",
-    companyInTitle: true,
+    companyInTitle: "company: role",
     remoteByDefault: true,
     vacancyPathPatterns: [/^\/remote-jobs\/[\w-]+$/],
+  },
+  {
+    // One feed per category, the newest 100 each; titles read "Role at Company".
+    id: "remotefirstjobs",
+    name: "RemoteFirstJobs",
+    url: "https://remotefirstjobs.com/rss/jobs/software-development.rss",
+    extraUrls: ["react", "senior"].map((category) => `https://remotefirstjobs.com/rss/jobs/${category}.rss`),
+    format: "rss",
+    companyInTitle: "role at company",
+    remoteByDefault: true,
+    vacancyPathPatterns: [/^\/companies\/[\w-]+\/jobs\/[\w-]+$/],
+  },
+  {
+    // The latest ~100 vacancies; most are "US Only", which the USA check drops.
+    id: "remoteok",
+    name: "Remote OK",
+    url: "https://remoteok.com/api",
+    format: "remoteok",
+    remoteByDefault: true,
+    vacancyPathPatterns: [/^\/remote-jobs\/[\w-]+$/],
+  },
+  {
+    // Remote-only feeds of the categories close to the profile, 25 newest each;
+    // titles read "Role в Company, city, віддалено".
+    id: "dou",
+    name: "DOU",
+    url: "https://jobs.dou.ua/vacancies/feeds/?category=Front%20End&remote",
+    extraUrls: ["Engineering%20Manager", "C-level"].map((category) => `https://jobs.dou.ua/vacancies/feeds/?category=${category}&remote`),
+    format: "rss",
+    companyInTitle: "role в company",
+    remoteByDefault: true,
+    vacancyPathPatterns: [/^\/companies\/[\w-]+\/vacancies\/\d+\/?$/],
+  },
+  {
+    // Remote-only feeds by primary keyword; the employer is not in the feed.
+    id: "djinni",
+    name: "Djinni",
+    url: "https://djinni.co/jobs/rss/?primary_keyword=JavaScript&employment=remote",
+    extraUrls: ["Fullstack", "Lead", "CTO", "Engineering+Manager"].map((keyword) => `https://djinni.co/jobs/rss/?primary_keyword=${keyword}&employment=remote`),
+    format: "rss",
+    remoteByDefault: true,
+    vacancyPathPatterns: [/^\/jobs\/\d+-[\w-]+\/?$/],
+  },
+  {
+    // Senior front-end and full-stack, plus leadership titles; mostly Polish employers.
+    id: "nofluffjobs",
+    name: "No Fluff Jobs",
+    url: noFluffJobsSearch("remote category=frontend,fullstack seniority=senior,expert"),
+    extraUrls: ["remote engineering manager", "remote tech lead"].map(noFluffJobsSearch),
+    format: "nofluffjobs",
+    remoteByDefault: false,
+    vacancyPathPatterns: [/^\/job\/[\w-]+$/],
+  },
+  {
+    // Searched by the profile's English roles; vacancies link to the employer's own board.
+    id: "oneremotejobs",
+    name: "OneRemoteJobs",
+    url: "https://oneremotejobs.com/remote-jobs",
+    format: "oneremotejobs",
+    remoteByDefault: false,
+    vacancyPathPatterns: [/^\/.+/],
   },
   {
     // Searched by the profile's English target roles; each vacancy lists the countries it accepts.
@@ -382,8 +452,34 @@ export const wantApplyBotSource: Source = {
   vacancyPathPatterns: [],
 };
 
-/** Every source Worklooker knows, including the private bot chat. */
-export const allSources: Source[] = [...sources, wantApplyBotSource];
+/**
+ * A public Telegram group, read through the user's MTProto session: groups
+ * have no web preview at t.me/s/. Posts link to t.me/<group>/<message-id>.
+ */
+export function telegramGroupSource(id: string, name: string, handle: string): Source {
+  return {
+    id,
+    name,
+    url: `https://t.me/${handle}`,
+    remoteByDefault: false,
+    keepsClosedPosts: true,
+    vacancyPathPatterns: [new RegExp(`^/${handle}/\\d+$`)],
+  };
+}
+
+/** Groups collected only when the user has logged in with `pnpm telegram:login`. */
+export const telegramGroupSources: Source[] = [
+  // Vacancies and résumés mixed, about a hundred posts a day; résumés are skipped.
+  telegramGroupSource("jobs-it", "Jobs_IT", "jobs_it"),
+];
+
+/** Free-text posts from Telegram, a channel preview or a group: company is guessed from the text. */
+export function isTelegramPostSource(source: Source): boolean {
+  return isTelegramChannel(source) || telegramGroupSources.includes(source);
+}
+
+/** Every source Worklooker knows, including those read through the user's Telegram session. */
+export const allSources: Source[] = [...sources, wantApplyBotSource, ...telegramGroupSources];
 
 /** Ids of known sources the user has not switched off; their undecided cards stay queued. */
 export function activeSourceIds(): Set<string> {

@@ -4,7 +4,7 @@ import { dataPath, serializedWith } from "./data-files.js";
 import type { MatchProfile } from "./local-config.js";
 import { createMatcher } from "./match.js";
 import { extractCompanyFromText } from "./scrape.js";
-import { allSources, isTelegramChannel } from "./sources.js";
+import { allSources, isTelegramPostSource } from "./sources.js";
 import { digestPattern } from "./text.js";
 import type { RatedVacancy } from "./types.js";
 
@@ -48,7 +48,7 @@ export function sortQueue<T extends Pick<SavedVacancy, "status" | "score" | "pub
 
 const statePath = dataPath("vacancies.json");
 const rejectedPath = dataPath("rejected.json");
-const telegramChannelIds = new Set(allSources.filter(isTelegramChannel).map((source) => source.id));
+const telegramChannelIds = new Set(allSources.filter(isTelegramPostSource).map((source) => source.id));
 const feedSourceIds = new Set(allSources.filter((source) => source.keepsClosedPosts).map((source) => source.id));
 const sourceCompanyById = new Map(allSources.filter((source) => source.company).map((source) => [source.id, source.company!]));
 

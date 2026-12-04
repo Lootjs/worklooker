@@ -4,10 +4,12 @@ import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 import { dataPath } from "./data-files.js";
 import { sourcePublished } from "./dates.js";
-import { extractCompanyFromText } from "./scrape.js";
+import { extractCompanyFromText, formatVacancyText } from "./scrape.js";
 import { wantApplyBotSource } from "./sources.js";
 import { compareQueueOrder } from "./store.js";
-import type { RatedVacancy, Vacancy } from "./types.js";
+import { digestPattern, wordEnd, wordStart } from "./text.js";
+import type { RatedVacancy, Source, Vacancy } from "./types.js";
+import { sourceVacancy } from "./vacancy.js";
 
 const sessionPath = dataPath("telegram.session");
 /** Minimum score for Saved Messages notifications: "good" (9+) and "strong" (12+), not "review". */
@@ -55,7 +57,8 @@ export async function telegramSetupIsConfigured(): Promise<boolean> {
   return (await credentialsFromEnvironment()) !== undefined;
 }
 
-export async function wantApplyBotIsReady(): Promise<boolean> {
+/** Credentials and a saved login: sources read through the user's own account can run. */
+export async function telegramSessionIsReady(): Promise<boolean> {
   return (await telegramSetupIsConfigured()) && (await readSession()) !== undefined;
 }
 
@@ -91,6 +94,55 @@ export async function scrapeWantApplyBot(): Promise<Vacancy[]> {
         ...sourcePublished(message.date ? message.date * 1_000 : undefined),
         fetchedAt: new Date().toISOString(),
       });
+    }
+    return vacancies;
+  } finally {
+    await client.disconnect();
+  }
+}
+
+/**
+ * Group messages to read per collection. A busy job group posts about a
+ * hundred a day, and collections run every few hours, so this covers days.
+ */
+const groupMessageLimit = 300;
+
+/** Job seekers post résumés in the same groups: "#резюме", "#cv", "Ищу работу". */
+const resumePattern = new RegExp(
+  `${wordStart}#(?:резюме|resume|cv|ищу_?работу|lookingforjob|opentowork)${wordEnd}|^\\s*(?:ищу\\s+работу|резюме)${wordEnd}`,
+  "imu",
+);
+
+/** One group message as a vacancy, or nothing for résumés, digests and empty posts. */
+export function groupMessageVacancy(source: Source, handle: string, message: { id: number; date?: number; message?: string }): Vacancy | undefined {
+  const text = message.message?.trim();
+  if (!text || resumePattern.test(text) || digestPattern.test(text)) return undefined;
+  const formatted = formatVacancyText(text, source.name);
+  return sourceVacancy(source, {
+    ...formatted,
+    url: `https://t.me/${handle}/${message.id}`,
+    // Telegram dates are Unix seconds.
+    ...sourcePublished(message.date ? message.date * 1_000 : undefined),
+  });
+}
+
+/**
+ * A public Telegram group read through the user's own session. Groups have no
+ * web preview at t.me/s/, but a public one can be read without joining it.
+ */
+export async function scrapeTelegramGroup(source: Source): Promise<Vacancy[]> {
+  const credentials = await credentialsFromEnvironment();
+  const savedSession = await readSession();
+  if (!credentials || !savedSession) throw new Error("нужен вход в Telegram: pnpm telegram:login");
+  const handle = new URL(source.url).pathname.split("/").filter(Boolean)[0]!;
+
+  const client = new TelegramClient(new StringSession(savedSession), credentials.apiId, credentials.apiHash, { connectionRetries: 3 });
+  try {
+    await client.connect();
+    const vacancies: Vacancy[] = [];
+    for await (const message of client.iterMessages(handle, { limit: groupMessageLimit })) {
+      const vacancy = groupMessageVacancy(source, handle, message);
+      if (vacancy) vacancies.push(vacancy);
     }
     return vacancies;
   } finally {

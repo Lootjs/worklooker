@@ -65,7 +65,7 @@ pnpm dev
 
 ### Личный чат с ботом в Telegram (необязательно)
 
-Чтобы читать сообщения `@wantapply_bot` из своего аккаунта: создайте приложение на [my.telegram.org/apps](https://my.telegram.org/apps), скопируйте `.env.example` в `.env`, впишите ID и hash и один раз выполните `pnpm telegram:login`. Номер, код и пароль 2FA вводятся только в локальном терминале; сессия сохраняется в `data/telegram.session` и в Git не попадает.
+Чтобы читать сообщения `@wantapply_bot` и публичные группы без веб-превью (они перечислены в `telegramGroupSources` в `src/sources.ts`) из своего аккаунта: создайте приложение на [my.telegram.org/apps](https://my.telegram.org/apps), скопируйте `.env.example` в `.env`, впишите ID и hash и один раз выполните `pnpm telegram:login`. Номер, код и пароль 2FA вводятся только в локальном терминале; сессия сохраняется в `data/telegram.session` и в Git не попадает.
 
 ## Данные
 

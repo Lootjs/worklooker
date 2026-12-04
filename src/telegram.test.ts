@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatTelegramDigest } from "./telegram.js";
+import { telegramGroupSources } from "./sources.js";
+import { formatTelegramDigest, groupMessageVacancy } from "./telegram.js";
 import type { RatedVacancy } from "./types.js";
+import { isVacancyUrl } from "./vacancy.js";
 
 function vacancy(title: string, score: number, extra: Partial<RatedVacancy> = {}): RatedVacancy {
   return {
@@ -42,5 +44,28 @@ describe("formatTelegramDigest", () => {
     const chunks = formatTelegramDigest(many);
     assert.ok(chunks.length > 1);
     assert.ok(chunks.every((chunk) => chunk.length <= 3_800));
+  });
+});
+
+describe("groupMessageVacancy", () => {
+  const group = telegramGroupSources.find((source) => source.id === "jobs-it")!;
+
+  it("turns a vacancy post into a vacancy linking to the message", () => {
+    const vacancy = groupMessageVacancy(group, "jobs_it", {
+      id: 4242,
+      date: Date.parse("2026-12-04T10:00:00Z") / 1_000,
+      message: "#вакансия #remote #frontend\nTech Lead Frontend в Acme\nУдалённо, Vue 3, TypeScript",
+    });
+    assert.equal(vacancy?.url, "https://t.me/jobs_it/4242");
+    assert.ok(isVacancyUrl(group, vacancy!.url));
+    assert.equal(vacancy?.publishedAt, "2026-12-04T10:00:00.000Z");
+    assert.match(vacancy!.title, /^Tech Lead Frontend/);
+  });
+
+  it("skips résumés and empty posts", () => {
+    assert.equal(groupMessageVacancy(group, "jobs_it", { id: 1, message: "#резюме #frontend\nSenior Frontend, ищу удалёнку" }), undefined);
+    assert.equal(groupMessageVacancy(group, "jobs_it", { id: 2, message: "#resume #cv\nTeam Lead" }), undefined);
+    assert.equal(groupMessageVacancy(group, "jobs_it", { id: 3, message: "Ищу работу фронтенд-лидом" }), undefined);
+    assert.equal(groupMessageVacancy(group, "jobs_it", { id: 4 }), undefined);
   });
 });

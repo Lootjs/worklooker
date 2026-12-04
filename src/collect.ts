@@ -8,17 +8,20 @@ import { createRater, createTitleCheck } from "./match.js";
 import { scrapeHh } from "./hh.js";
 import { scrapeHimalayas } from "./himalayas.js";
 import { scrapeLever } from "./lever.js";
+import { collectNoFluffJobs } from "./nofluffjobs.js";
+import { scrapeOneRemoteJobs } from "./oneremotejobs.js";
 import { scrapePeopleForce } from "./peopleforce.js";
 import { scrapePinpoint } from "./pinpoint.js";
+import { scrapeRemoteOk } from "./remoteok.js";
 import { scrapeRss } from "./rss.js";
 import { scrapeSource, withDetailDescriptions } from "./scrape.js";
 import { collectSmartRecruiters } from "./smartrecruiters.js";
 import { planCollection } from "./collection-plan.js";
 import { SourceTally, readSourceReports, saveSourceReport, type SourceReport } from "./source-reports.js";
-import { activeSourceIds, enabledSources, isSourceEnabled, wantApplyBotSource } from "./sources.js";
+import { activeSourceIds, enabledSources, isSourceEnabled, telegramGroupSources, wantApplyBotSource } from "./sources.js";
 import { mergeSourceVacancies, pruneInactiveSources } from "./store.js";
 import { collectJsonLd } from "./structured-data.js";
-import { notifyTelegramSavedMessages, scrapeWantApplyBot, wantApplyBotIsReady } from "./telegram.js";
+import { notifyTelegramSavedMessages, scrapeTelegramGroup, scrapeWantApplyBot, telegramSessionIsReady } from "./telegram.js";
 import { scrapeTildaFeed } from "./tilda.js";
 import { scrapeTribe } from "./tribe.js";
 import { collectWorkable } from "./workable.js";
@@ -73,6 +76,9 @@ const collectors: Record<NonNullable<Source["format"]> | "browser", Collector> =
   getmatch: (source, rate, { titleCheck }) => collectGetmatch(source, rate, titleCheck),
   himalayas: async (source, rate, { roles }) => rate(await scrapeHimalayas(source, roles)),
   hh: async (source, rate, { roles, field }) => rate(await scrapeHh(source, roles, field)),
+  remoteok: readThenRate(scrapeRemoteOk),
+  nofluffjobs: (source, rate, { titleCheck, noteListed }) => collectNoFluffJobs(source, rate, titleCheck, noteListed),
+  oneremotejobs: async (source, rate, { roles }) => rate(await scrapeOneRemoteJobs(source, roles)),
   // Decides itself which vacancy pages to read before rating.
   "json-ld": (source, rate, { titleCheck, noteListed }) => collectJsonLd(source, rate, titleCheck, noteListed),
   browser: async (source, rate, tools) => {
@@ -89,7 +95,12 @@ const collectors: Record<NonNullable<Source["format"]> | "browser", Collector> =
  * means no openings. A page or channel that shows nothing is more likely a
  * captcha, a login wall or a changed layout.
  */
-const trustedEmptyFormats = new Set<Source["format"]>(["rss", "tribe", "tilda-feed", "peopleforce", "greenhouse", "ashby", "pinpoint", "lever", "workable", "smartrecruiters", "getmatch", "himalayas", "hh"]);
+const trustedEmptyFormats = new Set<Source["format"]>(["rss", "tribe", "tilda-feed", "peopleforce", "greenhouse", "ashby", "pinpoint", "lever", "workable", "smartrecruiters", "getmatch", "himalayas", "hh", "nofluffjobs", "oneremotejobs"]);
+
+function canBeEmpty(source: Source): boolean {
+  // Telegram vacancy digests can be absent from an otherwise readable channel.
+  return !!source.telegramVacancyLinks || trustedEmptyFormats.has(source.format);
+}
 
 /** Sources read several pages each, so cap how many run at once. */
 const concurrency = 6;
@@ -135,7 +146,7 @@ export async function probeSingleSource(source: Source): Promise<{ matched: Rate
   try {
     const collect = collectors[source.format ?? "browser"];
     const matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles, field: profile.field, noteListed });
-    if (!tally.found && !trustedEmptyFormats.has(source.format)) {
+    if (!tally.found && !canBeEmpty(source)) {
       throw new Error("источник не отдал ни одной вакансии: возможно, капча, вход или изменилась вёрстка");
     }
     matched.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
@@ -156,9 +167,14 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
   const browser = () => launched ??= chromium.launch({ headless: true });
   try {
     const candidates: Array<{ id: string; source: Source; collect: Collector }> = enabledSources().map((source) => ({ id: source.id, source, collect: collectors[source.format ?? "browser"] }));
-    const botEnabled = isSourceEnabled(wantApplyBotSource.id);
-    // The bot chat is the user's own account: an empty chat is genuinely empty.
-    if (botEnabled && await wantApplyBotIsReady()) candidates.push({ id: wantApplyBotSource.id, source: wantApplyBotSource, collect: readThenRate(scrapeWantApplyBot) });
+    // Read through the user's own Telegram account, so only after `pnpm telegram:login`.
+    if (await telegramSessionIsReady()) {
+      // The bot chat is the user's own account: an empty chat is genuinely empty.
+      if (isSourceEnabled(wantApplyBotSource.id)) candidates.push({ id: wantApplyBotSource.id, source: wantApplyBotSource, collect: readThenRate(scrapeWantApplyBot) });
+      for (const group of telegramGroupSources.filter((source) => isSourceEnabled(source.id))) {
+        candidates.push({ id: group.id, source: group, collect: readThenRate(scrapeTelegramGroup) });
+      }
+    }
     const reports = await readSourceReports();
     const { due: tasks, fresh, waiting } = planCollection(candidates, (id) => reports[id]?.collectedAt, { batch });
     onEvent({ type: "start", total: tasks.length, fresh, waiting });
@@ -193,7 +209,7 @@ export async function collectVacancies(onEvent: (event: CollectionEvent) => void
       try {
         matched = await collect(source, rate, { browser, titleCheck, roles: profile.roles, field: profile.field, noteListed });
         // Merging an empty list would clear the source's queue; keep it and say why instead.
-        if (!tally.found && source !== wantApplyBotSource && !trustedEmptyFormats.has(source.format)) {
+        if (!tally.found && source !== wantApplyBotSource && !canBeEmpty(source)) {
           throw new Error("источник не отдал ни одной вакансии: возможно, капча, вход или изменилась вёрстка");
         }
         const merged = await mergeSourceVacancies(source.id, matched, source.tracksOpenings ? { openUrls } : {});

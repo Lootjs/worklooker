@@ -150,6 +150,7 @@ async function open(page: Page, url: string): Promise<void> {
 /** Reads the newest posts, then follows the preview's "older posts" link. */
 async function scrapeTelegramPreview(page: Page, source: Source): Promise<LinkCandidate[]> {
   const messages: LinkCandidate[] = [];
+  let hasMessages = false;
   let url: string | undefined = source.url;
   for (let pageIndex = 0; url && pageIndex < telegramHistoryPages; pageIndex += 1) {
     await open(page, url);
@@ -157,17 +158,41 @@ async function scrapeTelegramPreview(page: Page, source: Source): Promise<LinkCa
     if (!new URL(page.url()).pathname.startsWith("/s/")) {
       throw new Error("канал закрыл веб-превью, читать его можно только через Telegram-клиент");
     }
-    messages.push(...await page.locator(".tgme_widget_message").evaluateAll((items) =>
-      items.flatMap((item) => {
+    const batch = await page.locator(".tgme_widget_message").evaluateAll((items, linkedVacancies) => {
+      let hasMessages = false;
+      const candidates = items.flatMap((item) => {
         const permalink = item.querySelector("a.tgme_widget_message_date") as HTMLAnchorElement | null;
         const messageText = item.querySelector(".tgme_widget_message_text") as HTMLElement | null;
         const text = messageText?.innerText.trim() ?? "";
         const date = permalink?.querySelector("time")?.getAttribute("datetime") ?? undefined;
-        return permalink?.href && text ? [{ href: permalink.href, text, date }] : [];
-      }),
-    ));
+        if (!permalink?.href || !messageText || !text) return [];
+        hasMessages = true;
+        if (!linkedVacancies) return [{ href: permalink.href, text, date }];
+
+        return Array.from(messageText.querySelectorAll("a")).flatMap((link) => {
+          // The feed renders each vacancy as a labelled link followed by details up to the next line break.
+          if (!/(?<![\p{L}\p{N}_])вакансия\s*$/iu.test(link.previousSibling?.textContent ?? "")) return [];
+          const title = link.innerText.trim();
+          if (!title || link.hostname !== "t.me") return [];
+          let details = "";
+          for (let next = link.nextSibling; next && next.nodeName !== "BR"; next = next.nextSibling) {
+            details += next.textContent ?? "";
+          }
+          const employer = details.match(/^\s+в\s+([^,]+)(?:,\s*|$)/iu);
+          const company = employer?.[1]?.trim();
+          const text = details.slice(employer?.[0].length ?? 0).trim() || title;
+          return [{ href: link.href, title, text, company, date }];
+        });
+      });
+      return { candidates, hasMessages };
+    }, source.telegramVacancyLinks ?? false);
+    hasMessages ||= batch.hasMessages;
+    messages.push(...batch.candidates);
     const older = await page.locator('a.tme_messages_more[href*="before="]').first().getAttribute("href", { timeout: 1_000 }).catch(() => null);
     url = older ? new URL(older, page.url()).href : undefined;
+  }
+  if (source.telegramVacancyLinks && !hasMessages) {
+    throw new Error("канал не отдал посты: возможно, изменилась вёрстка");
   }
   return messages;
 }

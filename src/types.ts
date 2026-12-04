@@ -27,6 +27,8 @@ export interface Source {
    * pass the profile filter, then rated again with the full text.
    */
   detailDescription?: string;
+  /** Telegram previews where vacancy entries are labelled links inside messages. */
+  telegramVacancyLinks?: boolean;
   /**
    * How to read the source; without it the listing is rendered in a browser.
    * - `json-ld`: listings and vacancy pages carry schema.org JSON-LD
@@ -45,9 +47,12 @@ export interface Source {
    * - `getmatch`: Getmatch's public `/api/offers` JSON API (see `src/getmatch.ts`).
    * - `himalayas`: `url` and `extraUrls` are Himalayas search API URLs (see `src/himalayas.ts`).
    * - `hh`: `url` is an hh.ru or hh.kz search page, searched by the profile's roles (see `src/hh.ts`).
+   * - `remoteok`: `url` is Remote OK's public JSON API (see `src/remoteok.ts`).
+   * - `nofluffjobs`: `url` and `extraUrls` are No Fluff Jobs searches, `?criteria=` as on the site (see `src/nofluffjobs.ts`).
+   * - `oneremotejobs`: OneRemoteJobs' JSON API, searched by the profile's roles (see `src/oneremotejobs.ts`).
    * All of them ignore `card` and `detailDescription`.
    */
-  format?: "json-ld" | "rss" | "tribe" | "tilda-feed" | "peopleforce" | "greenhouse" | "ashby" | "pinpoint" | "lever" | "workable" | "smartrecruiters" | "getmatch" | "himalayas" | "hh";
+  format?: "json-ld" | "rss" | "tribe" | "tilda-feed" | "peopleforce" | "greenhouse" | "ashby" | "pinpoint" | "lever" | "workable" | "smartrecruiters" | "getmatch" | "himalayas" | "hh" | "remoteok" | "nofluffjobs" | "oneremotejobs";
   /** The supplied URLs already select remote vacancies where the source supports it. */
   remoteByDefault: boolean;
   /**
@@ -61,8 +66,12 @@ export interface Source {
    * paginated search). A liked vacancy missing from a successful run is marked closed.
    */
   tracksOpenings?: boolean;
-  /** RSS only: item titles read "Company: Role" (We Work Remotely). */
-  companyInTitle?: boolean;
+  /**
+   * RSS only: item titles also name the employer, in one of these shapes —
+   * "Company: Role" (We Work Remotely), "Role at Company" (RemoteFirstJobs) or
+   * "Role в Company, city, віддалено" (DOU, where the tail goes to conditions).
+   */
+  companyInTitle?: "company: role" | "role at company" | "role в company";
   /** Paths which identify a vacancy detail link on this particular source. */
   vacancyPathPatterns: RegExp[];
 }

@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { detectCandidateSource, evaluateCandidateVerdict, normalizeProbeInput, upsertCandidateRow } from "./source-probe.js";
+import { sources } from "./sources.js";
 
 describe("source-probe", () => {
   it("normalizes @handles and t.me links to public web previews", () => {
     assert.equal(normalizeProbeInput("@remote_jobs").href, "https://t.me/s/remote_jobs");
     assert.equal(normalizeProbeInput("https://t.me/remote_jobs").href, "https://t.me/s/remote_jobs");
+  });
+
+  it("uses the registered Telegram collector settings when probing a configured channel", () => {
+    const candidate = detectCandidateSource("@javascript_jobs_feed");
+    assert.equal(candidate.source, sources.find((source) => source.id === "javascript-jobs-feed"));
+    assert.equal(candidate.source.telegramVacancyLinks, true);
   });
 
   it("detects direct ATS URLs and embedded career-page widgets", () => {
